@@ -1,0 +1,7 @@
+__pycache__/
+*.zip
+.DS_Store
+.idea/
+.vscode/
+*.pyc
+*.pyo

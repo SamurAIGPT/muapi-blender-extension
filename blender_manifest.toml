@@ -1,0 +1,40 @@
+schema_version = "1.0.0"
+
+id = "muapi_ai"
+version = "0.1.0"
+name = "MuAPI — AI Studio"
+tagline = "AI-powered images, video, audio, and utilities directly inside Blender"
+maintainer = "MuAPI <extensions@muapi.ai>"
+type = "add-on"
+website = "https://muapi.ai"
+tags = ["3D View", "Material", "Mesh", "Import-Export", "Render"]
+
+blender_version_min = "4.2.0"
+
+platforms = ["windows-x64", "windows-arm64", "macos-x64", "macos-arm64", "linux-x64"]
+
+license = [
+    "SPDX:GPL-3.0-or-later",
+]
+copyright = [
+    "2026 MuAPI team",
+]
+
+wheels = [
+]
+
+[permissions]
+network = "Connect to MuAPI API for AI generation"
+files = "Save generated assets to disk"
+
+[build]
+paths_exclude_pattern = [
+    "__pycache__/",
+    ".*",
+    "*.zip",
+    "dist/",
+    "Makefile",
+    "scripts/",
+    "tests/",
+    "*.md",
+]
