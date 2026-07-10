@@ -2,6 +2,9 @@
 
 AI-powered 3D asset generation directly inside Blender using [MuAPI](https://muapi.ai).
 
+![MuAPI Blender Extension Interface](https://cdn.muapi.ai/assets/Screenshot_2026-07-10_100938.png)
+![MuAPI Blender Extension Workflow](https://cdn.muapi.ai/assets/Screenshot_2026-07-10_101309.png)
+
 ---
 
 ## 🚀 Quick Start
