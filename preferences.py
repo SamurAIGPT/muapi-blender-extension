@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 import bpy
 
@@ -59,6 +57,11 @@ class MuapiPreferences(bpy.types.AddonPreferences):
         default=True,
     )
 
+    ffmpeg_path: bpy.props.StringProperty(
+        name="FFmpeg executable", subtype="FILE_PATH", default="",
+        description="Optional path for video thumbnails and audio waveforms; blank searches PATH",
+    )
+
     def draw(self, context: bpy.types.Context) -> None:
         """
         Draw the preferences.
@@ -84,6 +87,7 @@ class MuapiPreferences(bpy.types.AddonPreferences):
         row.operator("muapi.open_output_folder", text="", icon="FILE_FOLDER")
 
         layout.prop(self, "auto_import")
+        layout.prop(self, "ffmpeg_path")
 
 
 def get_api_key() -> str | None:
@@ -98,6 +102,13 @@ def get_api_key() -> str | None:
     if not key:
         key = os.environ.get("MUAPI_KEY", "")
     return key or None
+
+
+def get_auto_import() -> bool:
+    try:
+        return bpy.context.preferences.addons[_addon_package].preferences.auto_import
+    except (KeyError, AttributeError):
+        return True
 
 
 def get_server_url() -> str:
@@ -145,7 +156,7 @@ def get_output_dir() -> str:
         output_dir = os.path.expanduser("~/muapi")
 
     # Expand ~ and make absolute
-    output_dir = os.path.expanduser(output_dir)
+    output_dir = bpy.path.abspath(os.path.expanduser(output_dir))
     output_dir = os.path.abspath(output_dir)
 
     # Create directory if it doesn't exist

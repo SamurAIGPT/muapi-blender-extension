@@ -1,0 +1,768 @@
+"""Native catalog forms and main-thread delivery of asynchronous API metadata."""
+import json
+import threading
+import time
+import uuid
+from pathlib import Path
+import hashlib
+import shutil
+import tempfile
+from urllib.parse import quote
+
+import bpy
+
+from .core.catalog import (CatalogCache, fields_for, filter_models, fingerprint,
+                           money, prepare_estimate, validate_payload)
+from .core.runtime import ApiError, scope_for
+from .core.media import LANE_GROUPS, model_lane
+
+STATE_NAMES = {"MODEL_3D": "muapi_catalog", "IMAGE": "muapi_catalog_image",
+               "VIDEO": "muapi_catalog_video", "AUDIO": "muapi_catalog_audio", "UTILITY": "muapi_catalog_utility"}
+
+
+def state_for(scene, lane=None):
+    return getattr(scene, STATE_NAMES[lane or scene.muapi_props.active_tab])
+
+
+def quote_key(scene):
+    return (scene.as_pointer(), scene.muapi_props.active_tab)
+
+
+class MUAPI_CatalogModel(bpy.types.PropertyGroup):
+    label: bpy.props.StringProperty()
+    category: bpy.props.StringProperty()
+
+
+class MUAPI_CatalogChoice(bpy.types.PropertyGroup):
+    value_json: bpy.props.StringProperty()
+
+
+class MUAPI_CatalogField(bpy.types.PropertyGroup):
+    title: bpy.props.StringProperty()
+    kind: bpy.props.StringProperty()
+    schema_json: bpy.props.StringProperty()
+    required: bpy.props.BoolProperty()
+    enabled: bpy.props.BoolProperty(name="Include")
+    choices_json: bpy.props.StringProperty()
+    options: bpy.props.CollectionProperty(type=MUAPI_CatalogChoice)
+    choice: bpy.props.StringProperty()
+    text: bpy.props.StringProperty()
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    integer: bpy.props.IntProperty()
+    number: bpy.props.FloatProperty(precision=6)
+    boolean: bpy.props.BoolProperty()
+    image_a: bpy.props.PointerProperty(type=bpy.types.Image)
+    image_b: bpy.props.PointerProperty(type=bpy.types.Image)
+    image_c: bpy.props.PointerProperty(type=bpy.types.Image)
+    image_d: bpy.props.PointerProperty(type=bpy.types.Image)
+
+
+class MUAPI_CatalogState(bpy.types.PropertyGroup):
+    source: bpy.props.EnumProperty(name="Models", items=[("CATALOG", "MuAPI Catalog", "Models and parameters from your MuAPI server"),
+        ("PRESETS", "Existing Presets", "Use the original eight 3D workflows")], default="CATALOG")
+    models: bpy.props.CollectionProperty(type=MUAPI_CatalogModel)
+    model_id: bpy.props.StringProperty(name="Model")
+    fields: bpy.props.CollectionProperty(type=MUAPI_CatalogField)
+    schema_json: bpy.props.StringProperty()
+    schema_scope: bpy.props.StringProperty()
+    loaded_model: bpy.props.StringProperty()
+    revision: bpy.props.IntProperty()
+    quote_text: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    message: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+
+def fill_form(scene, model, scope, cached=False, lane=None):
+    descriptors = fields_for(model)
+    state = state_for(scene, lane)
+    state.fields.clear()
+    for descriptor in descriptors:
+        field = state.fields.add()
+        prop = descriptor["schema"]
+        field.name = descriptor["name"]
+        field.title = descriptor["title"]
+        field.kind = descriptor["kind"]
+        field.schema_json = json.dumps(prop)
+        field.required = descriptor["required"]
+        field.enabled = field.required or "default" in prop
+        default = prop.get("default")
+        if "enum" in prop:
+            field.choices_json = json.dumps(prop["enum"])
+            values = prop["enum"]
+            for value in values:
+                option = field.options.add()
+                option.name = str(value) if value != "" else "(Default)"
+                option.value_json = json.dumps(value)
+            if not values:
+                raise ValueError(f"No choices available for {field.title}")
+            field.choice = field.options[values.index(default) if default in values else 0].name
+        elif field.kind == "integer":
+            field.integer = int(default if default is not None else prop.get("minimum", prop.get("minValue", 0)))
+        elif field.kind == "number":
+            field.number = float(default if default is not None else prop.get("minimum", prop.get("minValue", 0)))
+        elif field.kind == "boolean":
+            field.boolean = bool(default)
+        elif field.kind in {"array", "images", "files"}:
+            field.text = json.dumps(default or [])
+        else:
+            field.text = str(default) if default is not None else ""
+    state.schema_json = json.dumps(model)
+    state.schema_scope = scope
+    state.loaded_model = model["name"]
+    state.revision += 1
+    state.quote_text = ""
+    state.message = "Cached parameters loaded" if cached else "Parameters loaded from MuAPI"
+
+
+def snapshot(scene):
+    """Copy Blender images on the main thread; return payload and content identity."""
+    from .controllers.operators import save_blender_image_to_temp
+    state = state_for(scene)
+    payload, identity, temporary = {}, {}, []
+    try:
+        for field in state.fields:
+            if not field.required and not field.enabled:
+                continue
+            if field.choices_json:
+                option = field.options.get(field.choice)
+                if option is None:
+                    raise ValueError(f"Select a valid choice for {field.title}")
+                value = json.loads(option.value_json)
+            elif field.kind in {"image", "images"}:
+                images = [getattr(field, "image_" + suffix) for suffix in ("a" if field.kind == "image" else "abcd")]
+                paths, identities = [], []
+                for image in images:
+                    if image is None:
+                        continue
+                    path = save_blender_image_to_temp(image)
+                    if not path:
+                        raise ValueError(f"Could not prepare {field.title}")
+                    temporary.append(path)
+                    paths.append(path)
+                    identities.append(hashlib.sha256(Path(path).read_bytes()).hexdigest())
+                if paths:
+                    value = paths[0] if field.kind == "image" else paths
+                    identity[field.name] = identities
+                else:
+                    value = field.text.strip() if field.kind == "image" else json.loads(field.text or "[]")
+                    urls = [value] if field.kind == "image" else value
+                    if not isinstance(urls, list) or any(not isinstance(url, str) or not url.startswith(("https://", "http://")) for url in urls):
+                        raise ValueError(f"Select Blender images or enter HTTP URLs for {field.title}")
+            elif field.kind in {"file", "files"}:
+                sources = [field.filepath or field.text.strip()] if field.kind == "file" else json.loads(field.text or "[]")
+                paths, identities = [], []
+                for source in sources:
+                    if source.startswith(("https://", "http://")):
+                        paths.append(source)
+                        identities.append(source)
+                        continue
+                    original = Path(bpy.path.abspath(source)).expanduser()
+                    if not source or not original.is_file():
+                        raise ValueError(f"Choose an existing file or HTTP URL for {field.title}")
+                    with tempfile.NamedTemporaryFile(prefix="muapi_input_", suffix=original.suffix, delete=False) as stream:
+                        path = stream.name
+                    temporary.append(path)
+                    shutil.copyfile(original, path)
+                    digest = hashlib.sha256()
+                    with open(path, "rb") as stream:
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    paths.append(path)
+                    identities.append(digest.hexdigest())
+                value = paths[0] if field.kind == "file" else paths
+                identity[field.name] = identities
+            elif field.kind == "integer":
+                value = field.integer
+            elif field.kind == "number":
+                value = field.number
+            elif field.kind == "boolean":
+                value = field.boolean
+            elif field.kind == "array":
+                value = json.loads(field.text)
+            else:
+                value = field.text
+            payload[field.name] = value
+            if field.name not in identity:
+                identity[field.name] = value
+        model = json.loads(state.schema_json)
+        validate_payload(model, payload)
+        return payload, fingerprint({"model": model, "values": identity}), temporary
+    except Exception:
+        cleanup(temporary)
+        raise
+
+
+def cleanup(paths):
+    for path in paths:
+        Path(path).unlink(missing_ok=True)
+
+
+def form_key(scene, lane=None):
+    """Compare forms without RNA update callbacks or mutation during drawing."""
+    state = state_for(scene, lane)
+    values = []
+    for field in state.fields:
+        values.append([field.name, field.enabled, field.choice, field.text, field.filepath,
+                       field.integer, field.number, field.boolean,
+                       *[getattr(field, "image_" + suffix).as_pointer()
+                         if getattr(field, "image_" + suffix) else 0 for suffix in "abcd"]])
+    return fingerprint([state.model_id, state.source, state.revision, state.schema_json, values])
+
+
+class CatalogController:
+    def __init__(self, manager, directory):
+        self.manager = manager
+        self.cache = CatalogCache(directory)
+        self.scope = ""
+        self.data = {"models": [], "details": {}}
+        self.tasks = []
+        self.quotes = {}
+        self.balance = None
+        self.balance_error = ""
+        self.epoch = 0
+        self.closed = False
+
+    def invalidate(self):
+        self.epoch += 1
+        self.quotes.clear()
+        for task in self.tasks:
+            task[1].set()
+        for scene in getattr(bpy.data, "scenes", ()):
+            for lane in STATE_NAMES:
+                state_for(scene, lane).quote_text = ""
+
+    def close(self):
+        self.closed = True
+        self.invalidate()
+
+    def sync(self):
+        from .preferences import get_api_key, get_server_url
+        selected = scope_for(get_server_url(), get_api_key() or "")
+        if selected != self.scope:
+            self.invalidate()
+            self.scope = selected
+            self.balance = None
+            self.balance_error = ""
+            self.data = self.cache.load(selected)
+            self.publish_models()
+
+    def publish_models(self):
+        for scene in getattr(bpy.data, "scenes", ()):
+            for lane in STATE_NAMES:
+                state = state_for(scene, lane)
+                models = [m for m in self.data["models"] if model_lane(m) == lane]
+                if [item.name for item in state.models] == [m["name"] for m in models]:
+                    continue
+                state.models.clear()
+                for model in models:
+                    item = state.models.add()
+                    item.name = model["name"]
+                    item.label = model.get("description", "") or item.name
+                    item.category = model.get("category", "")
+                if not state.model_id and state.models:
+                    state.model_id = state.models[0].name
+
+    def launch(self, work, deliver, fail, paths=(), network=True):
+        if self.closed or len(self.tasks) >= 6:
+            cleanup(paths)
+            raise ValueError("Wait for the current catalog requests to finish")
+        scope, epoch = self.scope, self.epoch
+        stop = threading.Event()
+        def check():
+            if stop.is_set():
+                raise ValueError("Catalog request cancelled")
+        def run():
+            try:
+                check()
+                return work(check)
+            finally:
+                cleanup(paths)
+        future = self.manager.engine.executor.submit(run)
+        self.tasks.append((future, stop, scope, epoch, deliver, fail, network))
+
+    def poll(self):
+        self.sync()
+        self.publish_models()
+        if not bpy.app.online_access:
+            self.quotes.clear()
+            for task in self.tasks:
+                if task[6]:
+                    task[1].set()
+        pending = []
+        for future, stop, scope, epoch, deliver, fail, network in self.tasks:
+            if not future.done():
+                pending.append((future, stop, scope, epoch, deliver, fail, network))
+                continue
+            if self.closed or stop.is_set() or scope != self.scope or epoch != self.epoch:
+                continue
+            try:
+                result = future.result()
+                deliver(result)
+            except ReferenceError:
+                pass
+            except Exception as error:
+                try:
+                    fail(str(error) if isinstance(error, (ValueError, ApiError)) else type(error).__name__)
+                except ReferenceError:
+                    pass
+        self.tasks = pending
+
+    def refresh(self, scene):
+        self.sync()
+        client = self.manager.connection()
+        lane = scene.muapi_props.active_tab
+        state = state_for(scene, lane)
+        state.message = "Loading catalog..."
+        def fetch(check):
+            models = {}
+            for group in LANE_GROUPS[lane]:
+                check()
+                for model in filter_models(client.request("models?group_of=" + group), lane):
+                    models[model["name"]] = model
+            return list(models.values())
+        def deliver(models):
+            retained = [m for m in self.data["models"] if model_lane(m) != lane]
+            self.data.update(models=retained + models, updated=time.time(), version=1)
+            self.cache.save(self.scope, self.data)
+            self.publish_models()
+            state.message = f"Loaded {len(models)} available models"
+        self.launch(fetch, deliver,
+                    lambda error: setattr(state, "message", "Catalog unavailable; cached models retained. " + error))
+
+    def refresh_balance(self):
+        self.sync()
+        client = self.manager.connection()
+        self.balance_error = "Loading balance..."
+        def deliver(result):
+            if result.get("currency") != "USD":
+                raise ValueError("Unsupported balance currency")
+            self.balance = money(result.get("balance"))
+            self.balance_error = ""
+        self.launch(lambda check: client.request("account/balance"), deliver,
+                    lambda error: setattr(self, "balance_error", "Balance unavailable: " + error))
+
+    def load_model(self, scene, refresh=False):
+        self.sync()
+        state = state_for(scene)
+        lane = scene.muapi_props.active_tab
+        name, selection = state.model_id, form_key(scene)
+        if not any(model["name"] == name for model in self.data["models"]):
+            raise ValueError("Select a model from the current catalog")
+        cached = self.data["details"].get(name)
+        if cached and not refresh:
+            fill_form(scene, cached, self.scope, cached=True, lane=lane)
+            return
+        client = self.manager.connection()
+        state.message = "Loading model parameters..."
+        def deliver(model):
+            if model.get("name") != name or model.get("is_coming_soon") or not model.get("is_enabled", True):
+                raise ValueError("Model is unavailable")
+            fields_for(model)
+            self.data["details"][name] = model
+            self.cache.save(self.scope, self.data)
+            if state.model_id == name and form_key(scene, lane) == selection:
+                fill_form(scene, model, self.scope, lane=lane)
+        def fail(error):
+            if state.model_id == name and form_key(scene, lane) == selection:
+                if cached:
+                    fill_form(scene, cached, self.scope, cached=True, lane=lane)
+                state.message = "Could not refresh parameters. " + error
+        self.launch(lambda check: client.request("models/" + quote(name, safe="")), deliver, fail)
+
+    def check_form(self, scene):
+        self.sync()
+        state = state_for(scene)
+        if state.loaded_model != state.model_id or state.schema_scope != self.scope or not state.schema_json:
+            raise ValueError("Load parameters for this model and connection first")
+        if not any(model["name"] == state.model_id for model in self.data["models"]):
+            raise ValueError("This model is no longer available in the current catalog")
+        return state
+
+    def estimate(self, scene):
+        state = self.check_form(scene)
+        client = self.manager.connection()
+        payload, digest, paths = snapshot(scene)
+        model = json.loads(state.schema_json)
+        selection, scene_id = form_key(scene), quote_key(scene)
+        lane = scene.muapi_props.active_tab
+        self.quotes.pop(scene_id, None)
+        state.quote_text = ""
+        state.message = "Preparing inputs and fetching estimate..."
+        def deliver(result):
+            if form_key(scene, lane) != selection or state.model_id != model["name"]:
+                state.message = "Inputs changed. Request a new estimate."
+                return
+            result.update(digest=digest, form_key=selection, scope=self.scope,
+                          token=uuid.uuid4().hex, issued=time.monotonic())
+            self.quotes[scene_id] = result
+            state.quote_text = f"Estimated cost: ${result['cost']} USD"
+            state.message = "Estimate ready. Generate uses these prepared inputs."
+        self.launch(lambda check: prepare_estimate(client, model, payload, check=check), deliver,
+                    lambda error: setattr(state, "message", "Estimate failed: " + error), paths)
+
+    def current_quote(self, scene):
+        result = self.quotes.get(quote_key(scene))
+        if not result or result["scope"] != self.scope or result["form_key"] != form_key(scene) or time.monotonic() - result["issued"] > 300:
+            return None
+        return result
+
+    def generate(self, scene, token):
+        from .job_queue import MuapiJob
+        state = self.check_form(scene)
+        self.manager.connection()
+        result = self.current_quote(scene)
+        if not result or token != result["token"]:
+            raise ValueError("Request a fresh estimate before generating")
+        _, digest, paths = snapshot(scene)
+        cleanup(paths)
+        if digest != result["digest"]:
+            self.quotes.pop(quote_key(scene), None)
+            state.quote_text = ""
+            raise ValueError("Inputs or image contents changed. Request a new estimate.")
+        # Consume before durable submission; double-clicks cannot spend twice.
+        self.quotes.pop(quote_key(scene), None)
+        state.quote_text = ""
+        job = MuapiJob(result["endpoint"], result["payload"], label=result["model"],
+                       download_keys=result["output_keys"], kind=result["kind"])
+        job.record["estimate"] = {"amount_usd": result["cost"], "quoted_at": result["quoted_at"]}
+        self.manager.submit(job)
+        state.message = "Generation submitted. Follow progress in Jobs."
+        return job
+
+
+def controller():
+    from .job_queue import JobManager
+    return JobManager.get().catalog
+
+
+class MUAPI_OT_CatalogRefresh(bpy.types.Operator):
+    bl_idname = "muapi.catalog_refresh"
+    bl_label = "Refresh Catalog"
+
+    def execute(self, context):
+        try:
+            controller().refresh(context.scene)
+            controller().refresh_balance()
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_CatalogBalance(bpy.types.Operator):
+    bl_idname = "muapi.catalog_balance"
+    bl_label = "Refresh Balance"
+
+    def execute(self, context):
+        try:
+            controller().refresh_balance()
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_CatalogLoad(bpy.types.Operator):
+    bl_idname = "muapi.catalog_load"
+    bl_label = "Load Parameters"
+    refresh: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        try:
+            controller().load_model(context.scene, self.refresh)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_CatalogEstimate(bpy.types.Operator):
+    bl_idname = "muapi.catalog_estimate"
+    bl_label = "Prepare Inputs & Estimate"
+    bl_description = "Upload selected media and fetch the price for these parameters; does not generate"
+
+    def execute(self, context):
+        try:
+            controller().estimate(context.scene)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_CatalogGenerate(bpy.types.Operator):
+    bl_idname = "muapi.catalog_generate"
+    bl_label = "Generate"
+    token: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        controller().sync()
+        result = controller().current_quote(context.scene)
+        if not result:
+            self.report({"ERROR"}, "Request a fresh estimate first")
+            return {"CANCELLED"}
+        self.token = result["token"]
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        result = controller().current_quote(context.scene)
+        if result and result["token"] == self.token:
+            self.layout.label(text=result["model"])
+            self.layout.label(text=f"Estimated charge: ${result['cost']} USD")
+            self.layout.label(text="Final charges are determined by MuAPI.")
+        else:
+            self.layout.label(text="Estimate expired or inputs changed.", icon="ERROR")
+
+    def execute(self, context):
+        try:
+            controller().generate(context.scene, self.token)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_ExportSelectedMesh(bpy.types.Operator):
+    """Export selected mesh objects as one GLB and attach it to this model input."""
+    bl_idname = "muapi.export_selected_mesh"
+    bl_label = "Export Selected Mesh as GLB"
+    bl_options = {"REGISTER", "UNDO"}
+    field_name: bpy.props.StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and any(obj.type == "MESH" for obj in context.selected_objects)
+
+    def execute(self, context):
+        from .preferences import get_output_dir
+        from datetime import datetime
+        import re
+
+        meshes = [obj for obj in context.selected_objects if obj.type == "MESH"]
+        if not meshes:
+            self.report({"ERROR"}, "Select at least one mesh object in Object Mode")
+            return {"CANCELLED"}
+        state = state_for(context.scene)
+        field = next((item for item in state.fields if item.name == self.field_name and item.kind == "file"), None)
+        if not field:
+            self.report({"ERROR"}, "This model has no supported single-file mesh input")
+            return {"CANCELLED"}
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "_", meshes[0].name).strip("_") or "mesh"
+        folder = Path(get_output_dir()) / "inputs"
+        folder.mkdir(parents=True, exist_ok=True)
+        filepath = folder / f"{stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.glb"
+        try:
+            result = bpy.ops.export_scene.gltf(filepath=str(filepath), export_format="GLB",
+                                               use_selection=True, export_apply=False)
+            if "FINISHED" not in result or not filepath.is_file() or filepath.stat().st_size == 0:
+                raise RuntimeError("Blender did not create the GLB export")
+        except Exception as error:
+            filepath.unlink(missing_ok=True)
+            self.report({"ERROR"}, f"Mesh export failed: {error}")
+            return {"CANCELLED"}
+        field.filepath = str(filepath)
+        field.text = ""
+        self.report({"INFO"}, f"Exported {len(meshes)} selected mesh object(s) to {filepath.name}")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_CaptureRenderInput(bpy.types.Operator):
+    """Render the active camera or animation range into a catalog media input."""
+    bl_idname = "muapi.capture_render_input"
+    bl_label = "Render Scene Input"
+    bl_options = {"REGISTER", "UNDO"}
+    field_name: bpy.props.StringProperty()
+    media: bpy.props.EnumProperty(items=[("IMAGE", "Camera Still", "Render the current frame from the active camera"),
+        ("VIEWPORT", "Viewport Still", "Capture the current 3D viewport"),
+        ("VIDEO", "Animation Clip", "Render the scene frame range to MP4"),
+        ("PLAYBLAST", "Animation Playblast", "Render a smaller MP4 preview of the camera animation")])
+    playblast_scale: bpy.props.IntProperty(name="Playblast resolution (%)", min=10, max=100, default=40)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        from datetime import datetime
+        from .preferences import get_output_dir
+
+        scene = context.scene
+        state = state_for(scene)
+        field = next((item for item in state.fields if item.name == self.field_name), None)
+        is_image = self.media in {"IMAGE", "VIEWPORT"}
+        is_playblast = self.media == "PLAYBLAST"
+        wanted = "image" if is_image else "file"
+        if not field or field.kind != wanted:
+            self.report({"ERROR"}, "The selected model does not have a compatible media input")
+            return {"CANCELLED"}
+        if self.media == "VIEWPORT" and (not context.area or context.area.type != "VIEW_3D"):
+            self.report({"ERROR"}, "Viewport capture must be run from the 3D View")
+            return {"CANCELLED"}
+        if self.media in {"IMAGE", "VIDEO", "PLAYBLAST"} and not scene.camera:
+            self.report({"ERROR"}, "Set an active scene camera before rendering an input")
+            return {"CANCELLED"}
+        folder = Path(get_output_dir()) / "inputs"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        prefix = {"IMAGE": "camera", "VIEWPORT": "viewport", "VIDEO": "animation", "PLAYBLAST": "playblast"}[self.media]
+        filepath = folder / (f"{prefix}_{stamp}.png" if is_image else f"{prefix}_{stamp}.mp4")
+        render = scene.render
+        old_path = render.filepath
+        old_format = render.image_settings.file_format
+        old_ffmpeg_format = render.ffmpeg.format
+        old_ffmpeg_codec = render.ffmpeg.codec
+        old_resolution_percentage = render.resolution_percentage
+        old_frame = scene.frame_current
+        try:
+            if self.media == "VIEWPORT":
+                render.image_settings.file_format = "PNG"
+                render.filepath = str(filepath)
+                result = bpy.ops.render.opengl(write_still=True, view_context=True)
+            elif self.media == "IMAGE":
+                render.image_settings.file_format = "PNG"
+                render.filepath = str(filepath)
+                result = bpy.ops.render.render(write_still=True, scene=scene.name)
+            else:
+                render.image_settings.file_format = "FFMPEG"
+                render.ffmpeg.format = "MPEG4"
+                render.ffmpeg.codec = "H264"
+                if is_playblast:
+                    import math
+                    minimum = math.ceil(16 * 100 / max(1, min(render.resolution_x, render.resolution_y)))
+                    render.resolution_percentage = min(100, max(self.playblast_scale, minimum))
+                render.filepath = str(filepath.with_suffix(""))
+                result = bpy.ops.render.render(animation=True, scene=scene.name)
+                if not filepath.is_file():
+                    # Blender's FFmpeg writer may append its container extension
+                    # differently when the output basename already has a suffix.
+                    actual = next((candidate for candidate in folder.glob(f"{prefix}_{stamp}*")
+                                   if candidate.is_file() and candidate.suffix.lower() in {".mp4", ".m4v", ".mov"}), None)
+                    if actual:
+                        filepath = actual
+            if "FINISHED" not in result or not filepath.is_file() or filepath.stat().st_size == 0:
+                raise RuntimeError("Blender did not create the requested render file")
+            if is_image:
+                image = bpy.data.images.load(str(filepath), check_existing=False)
+                image.name = "MuAPI Camera Capture " + stamp
+                field.image_a = image
+            else:
+                field.filepath = str(filepath)
+                field.text = ""
+        except Exception as error:
+            filepath.unlink(missing_ok=True)
+            self.report({"ERROR"}, f"Scene capture failed: {error}")
+            return {"CANCELLED"}
+        finally:
+            render.filepath = old_path
+            render.image_settings.file_format = old_format
+            render.ffmpeg.format = old_ffmpeg_format
+            render.ffmpeg.codec = old_ffmpeg_codec
+            render.resolution_percentage = old_resolution_percentage
+            scene.frame_set(old_frame)
+        self.report({"INFO"}, f"Rendered {filepath.name} as a MuAPI input")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_SeedTextureWorkflow(bpy.types.Operator):
+    """Load MuAPI's real Seed3D mesh-to-texture contract into the 3D catalog."""
+    bl_idname = "muapi.seed_texture_workflow"
+    bl_label = "Texture Selected Mesh"
+    bl_description = "Use Seed3D 3.0 to paint reference photos onto a selected GLB mesh"
+
+    def execute(self, context):
+        scene = context.scene
+        service = controller()
+        service.sync()
+        state = state_for(scene, "MODEL_3D")
+        state.source = "CATALOG"
+        scene.muapi_props.active_tab = "MODEL_3D"
+        if not state.models.get("seed3d-3-0-mesh-to-texture"):
+            state.message = "Refresh the 3D catalog to check whether Seed3D Mesh to Texture is enabled on this MuAPI server"
+            self.report({"ERROR"}, state.message)
+            return {"CANCELLED"}
+        state.model_id = "seed3d-3-0-mesh-to-texture"
+        try:
+            service.load_model(scene)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        context.scene.muapi_library.page = "CREATE"
+        self.report({"INFO"}, "Load a front photo, export the selected mesh as GLB, then estimate and confirm")
+        return {"FINISHED"}
+
+
+def draw_catalog(layout, context):
+    state = state_for(context.scene)
+    service = controller()
+    row = layout.row(align=True)
+    row.operator("muapi.catalog_refresh", icon="FILE_REFRESH")
+    row.operator("muapi.catalog_balance", text="Balance")
+    if service.balance is not None:
+        layout.label(text=f"Last fetched balance: ${service.balance} USD")
+    if service.balance_error:
+        layout.label(text=service.balance_error)
+    layout.prop_search(state, "model_id", state, "models", text="Model")
+    if context.scene.muapi_props.active_tab == "MODEL_3D" and state.models.get("seed3d-3-0-mesh-to-texture"):
+        layout.operator("muapi.seed_texture_workflow", icon="MOD_UVPROJECT")
+    row = layout.row(align=True)
+    row.operator("muapi.catalog_load")
+    row.operator("muapi.catalog_load", text="Refresh Parameters", icon="FILE_REFRESH").refresh = True
+    if state.message:
+        layout.label(text=state.message)
+    if state.loaded_model != state.model_id or state.schema_scope != service.scope:
+        return
+    for field in state.fields:
+        box = layout.box()
+        row = box.row()
+        if not field.required:
+            row.prop(field, "enabled", text="")
+        row.label(text=field.title + (" *" if field.required else ""))
+        column = box.column()
+        column.enabled = field.required or field.enabled
+        if field.choices_json:
+            column.prop_search(field, "choice", field, "options", text="")
+        elif field.kind in {"image", "images"}:
+            for suffix in ("a" if field.kind == "image" else "abcd"):
+                column.prop(field, "image_" + suffix, text="Image" if field.kind == "image" else "View " + str("abcd".index(suffix) + 1))
+            column.prop(field, "text", text="Or URL" if field.kind == "image" else "Or URLs (JSON)")
+            if field.kind == "image":
+                action = column.operator("muapi.capture_render_input", text="Render Camera Still", icon="RENDER_STILL")
+                action.field_name = field.name
+                action.media = "IMAGE"
+                action = column.operator("muapi.capture_render_input", text="Capture Viewport", icon="VIEW_CAMERA")
+                action.field_name = field.name
+                action.media = "VIEWPORT"
+        elif field.kind == "file":
+            column.prop(field, "filepath", text="Local file")
+            column.prop(field, "text", text="Or URL")
+            if field.name == "mesh_url":
+                action = column.operator("muapi.export_selected_mesh", icon="EXPORT")
+                action.field_name = field.name
+            elif field.name == "video_url" or json.loads(field.schema_json).get("field") == "video":
+                row = column.row(align=True)
+                action = row.operator("muapi.capture_render_input", text="Render Animation", icon="RENDER_ANIMATION")
+                action.field_name = field.name
+                action.media = "VIDEO"
+                action = row.operator("muapi.capture_render_input", text="Playblast", icon="SEQ_PREVIEW")
+                action.field_name = field.name
+                action.media = "PLAYBLAST"
+        elif field.kind == "files":
+            column.prop(field, "text", text="Paths or URLs (JSON)")
+        else:
+            column.prop(field, {"integer": "integer", "number": "number", "boolean": "boolean"}.get(field.kind, "text"), text="")
+        prop = json.loads(field.schema_json)
+        lower, upper = prop.get("minimum", prop.get("minValue")), prop.get("maximum", prop.get("maxValue"))
+        if lower is not None or upper is not None:
+            column.label(text=f"Range: {lower if lower is not None else 'any'} to {upper if upper is not None else 'any'}")
+    layout.operator("muapi.catalog_estimate")
+    result = service.current_quote(context.scene)
+    if result:
+        layout.label(text=state.quote_text, icon="INFO")
+    row = layout.row()
+    row.enabled = result is not None
+    row.operator_context = "INVOKE_DEFAULT"
+    row.operator("muapi.catalog_generate", icon="OUTLINER_OB_MESH")
+
+
+CLASSES = (MUAPI_CatalogModel, MUAPI_CatalogChoice, MUAPI_CatalogField, MUAPI_CatalogState,
+           MUAPI_OT_CatalogRefresh, MUAPI_OT_CatalogBalance, MUAPI_OT_CatalogLoad,
+           MUAPI_OT_CatalogEstimate, MUAPI_OT_CatalogGenerate, MUAPI_OT_ExportSelectedMesh,
+           MUAPI_OT_CaptureRenderInput, MUAPI_OT_SeedTextureWorkflow)

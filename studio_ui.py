@@ -1,0 +1,594 @@
+"""MuAPI Studio library, native media application and cloud request recovery."""
+from pathlib import Path
+from urllib.parse import quote
+
+import bpy
+import bpy.utils.previews
+
+from .core.media import file_kind, kind_from_category, make_preview, result_files
+from .core.runtime import scope_for
+
+
+class MUAPI_LibraryState(bpy.types.PropertyGroup):
+    page: bpy.props.EnumProperty(items=[("CREATE", "Create", ""), ("LIBRARY", "Library", "")], default="CREATE")
+    source: bpy.props.EnumProperty(items=[("LOCAL", "Saved Results", ""), ("CLOUD", "MuAPI History", "")], default="LOCAL")
+    search: bpy.props.StringProperty(name="Search")
+    folder_filter: bpy.props.StringProperty(name="Folder")
+    tag_filter: bpy.props.StringProperty(name="Tag")
+    reuse_lane: bpy.props.EnumProperty(name="Send result to", items=[
+        ("IMAGE", "Image", ""), ("VIDEO", "Video", ""), ("AUDIO", "Audio", ""),
+        ("UTILITY", "Utility", ""), ("MODEL_3D", "3D", "")], default="IMAGE")
+
+
+class StudioController:
+    def __init__(self, manager):
+        self.manager = manager
+        self.scope = ""
+        self.history = []
+        self.cursor = None
+        self.busy = False
+        self.message = ""
+        self.preview_errors = {}
+        self.preview_pending = set()
+        self.icons = bpy.utils.previews.new()
+
+    def invalidate(self):
+        self.busy = False
+        self.preview_pending.clear()
+
+    def sync(self):
+        self.manager.catalog.sync()
+        if self.scope != self.manager.catalog.scope:
+            self.scope = self.manager.catalog.scope
+            self.history.clear()
+            self.cursor = None
+            self.message = ""
+            self.invalidate()
+            self.icons.clear()
+            self.preview_errors.clear()
+        if not bpy.app.online_access and self.busy:
+            self.busy = False
+            self.message = "Enable Online Access to refresh cloud history"
+
+    def close(self):
+        bpy.utils.previews.remove(self.icons)
+
+    def refresh_history(self, more=False):
+        self.sync()
+        if self.busy:
+            raise ValueError("A history request is already running")
+        if more and not self.cursor:
+            raise ValueError("No more history pages")
+        client = self.manager.connection()
+        route = "history?limit=30" + ("&cursor=" + quote(self.cursor, safe="") if more else "")
+        self.busy = True
+        self.message = "Loading MuAPI history..."
+        def deliver(response):
+            self.busy = False
+            if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+                raise ValueError("MuAPI returned an invalid history response")
+            rows = {str(row["request_id"]): row for row in (self.history if more else [])}
+            for row in response["items"]:
+                if isinstance(row, dict) and row.get("request_id"):
+                    rows[str(row["request_id"])] = row
+            self.history = list(rows.values())
+            self.cursor = response.get("next_cursor")
+            self.message = f"Loaded {len(self.history)} cloud requests"
+        def fail(error):
+            self.busy = False
+            self.message = "History unavailable: " + error
+        try:
+            self.manager.catalog.launch(lambda check: client.request(route), deliver, fail)
+        except Exception:
+            self.busy = False
+            raise
+
+    def recover(self, request_id):
+        from .preferences import get_output_dir
+        self.sync()
+        item = next((r for r in self.history if str(r["request_id"]) == request_id), None)
+        if not item:
+            raise ValueError("Refresh history under the original account first")
+        kind = kind_from_category(item.get("category"))
+        if not kind:
+            files = result_files(item.get("output"), "media")
+            kind = file_kind(files[0][1]) if files else ""
+        record = self.manager.engine.recover(item, self.manager.connection(), get_output_dir(), kind)
+        self.message = "Recovering existing request. Results will appear under Saved Results."
+        return record
+
+    def preview(self, job_id, index):
+        path = saved_file(job_id, index)
+        key = str(path)
+        if key in self.preview_pending or key in self.icons:
+            return
+        try:
+            executable = bpy.context.preferences.addons[__package__].preferences.ffmpeg_path
+        except (KeyError, AttributeError):
+            executable = ""
+        executable = bpy.path.abspath(executable) if executable else ""
+        output = path.parent / (path.stem + "_preview.png")
+        self.preview_pending.add(key)
+        self.preview_errors.pop(key, None)
+        signature = (path.stat().st_size, path.stat().st_mtime_ns)
+        def deliver(filename):
+            self.preview_pending.discard(key)
+            if (path.stat().st_size, path.stat().st_mtime_ns) != signature:
+                raise ValueError("File changed; request the preview again")
+            self.icons.load(key, filename, "IMAGE", force_reload=True)
+        def fail(error):
+            self.preview_pending.discard(key)
+            self.preview_errors[key] = error
+        try:
+            self.manager.catalog.launch(lambda check: make_preview(path, output, executable), deliver, fail, network=False)
+        except Exception:
+            self.preview_pending.discard(key)
+            raise
+
+
+def manager():
+    from .job_queue import JobManager
+    return JobManager.get()
+
+
+def saved_file(job_id, index):
+    owner = manager()
+    owner.studio.sync()
+    record = owner.engine.records.get(job_id)
+    if not record or record["scope"] != owner.studio.scope:
+        raise ValueError("Select the original MuAPI connection to use this saved result")
+    files = list(record["downloaded_files"].values())
+    if not 0 <= index < len(files) or not Path(files[index]).is_file():
+        raise ValueError("Saved file is missing; retry the download")
+    return Path(files[index])
+
+
+class MUAPI_OT_History(bpy.types.Operator):
+    bl_idname = "muapi.history"
+    bl_label = "Refresh History"
+    more: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        try:
+            manager().studio.refresh_history(self.more)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_RecoverHistory(bpy.types.Operator):
+    bl_idname = "muapi.recover_history"
+    bl_label = "Download / Recover"
+    request_id: bpy.props.StringProperty()
+
+    def execute(self, context):
+        try:
+            manager().studio.recover(self.request_id)
+            context.scene.muapi_library.source = "LOCAL"
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_MediaPreview(bpy.types.Operator):
+    bl_idname = "muapi.media_preview"
+    bl_label = "Preview"
+    job_id: bpy.props.StringProperty()
+    file_index: bpy.props.IntProperty(min=0)
+
+    def invoke(self, context, event):
+        try:
+            key = str(saved_file(self.job_id, self.file_index))
+            if key in manager().studio.icons:
+                return context.window_manager.invoke_props_dialog(self, width=420)
+        except ValueError:
+            pass
+        return self.execute(context)
+
+    def draw(self, context):
+        try:
+            key = str(saved_file(self.job_id, self.file_index))
+            self.layout.template_icon(icon_value=manager().studio.icons[key].icon_id, scale=16)
+        except (KeyError, ValueError):
+            self.layout.label(text="Preview is unavailable")
+
+    def execute(self, context):
+        try:
+            manager().studio.preview(self.job_id, self.file_index)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_OpenMedia(bpy.types.Operator):
+    bl_idname = "muapi.open_media"
+    bl_label = "Open / Play"
+    bl_description = "Open this saved file in the system's associated application"
+    job_id: bpy.props.StringProperty()
+    file_index: bpy.props.IntProperty(min=0)
+
+    def execute(self, context):
+        try:
+            path = saved_file(self.job_id, self.file_index)
+            return bpy.ops.wm.path_open(filepath=str(path))
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+
+
+class MUAPI_OT_UseAsInput(bpy.types.Operator):
+    """Place a saved result into a compatible loaded catalog input."""
+    bl_idname = "muapi.use_as_input"
+    bl_label = "Use Saved Result as Input"
+    job_id: bpy.props.StringProperty()
+    file_index: bpy.props.IntProperty(min=0)
+    lane: bpy.props.EnumProperty(items=[("IMAGE", "Image", ""), ("VIDEO", "Video", ""),
+                                        ("AUDIO", "Audio", ""), ("UTILITY", "Utility", ""),
+                                        ("MODEL_3D", "3D", "")])
+
+    def execute(self, context):
+        from .catalog_ui import state_for
+        try:
+            path = saved_file(self.job_id, self.file_index)
+            kind = file_kind(path)
+            state = state_for(context.scene, self.lane)
+            if state.loaded_model != state.model_id or state.schema_scope != manager().catalog.scope:
+                raise ValueError("Load a model for the target lane and account first")
+            candidates = []
+            for field in state.fields:
+                schema = __import__("json").loads(field.schema_json)
+                if kind == "image" and field.kind in {"image", "images"}:
+                    candidates.append((field, "image"))
+                elif kind == "video" and field.kind == "file" and (field.name == "video_url" or schema.get("field") == "video"):
+                    candidates.append((field, "file"))
+                elif kind == "audio" and field.kind == "file" and (field.name == "audio_url" or schema.get("field") == "audio"):
+                    candidates.append((field, "file"))
+                elif kind == "model_3d" and field.kind == "file" and field.name == "mesh_url":
+                    candidates.append((field, "file"))
+            if not candidates:
+                raise ValueError("The loaded model has no compatible input for this saved result")
+            field, target = candidates[0]
+            if target == "image":
+                field.image_a = bpy.data.images.load(str(path), check_existing=True)
+            else:
+                field.filepath = str(path)
+                field.text = ""
+            context.scene.muapi_props.active_tab = self.lane
+            context.scene.muapi_library.page = "CREATE"
+            self.report({"INFO"}, f"Loaded {path.name} into {field.title}")
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_OrganizeJob(bpy.types.Operator):
+    """Persist a local folder and comma-separated tags on a saved job."""
+    bl_idname = "muapi.organize_job"
+    bl_label = "Organize Saved Result"
+    job_id: bpy.props.StringProperty()
+    folder: bpy.props.StringProperty(name="Folder", default="Unsorted")
+    tags: bpy.props.StringProperty(name="Tags", description="Comma-separated tags")
+
+    def invoke(self, context, event):
+        record = manager().engine.records.get(self.job_id)
+        if not record or record.get("scope") != manager().studio.scope:
+            self.report({"ERROR"}, "Saved result is unavailable for this account")
+            return {"CANCELLED"}
+        self.folder = record.get("folder", "Unsorted")
+        self.tags = ", ".join(record.get("tags", []))
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        self.layout.prop(self, "folder")
+        self.layout.prop(self, "tags")
+
+    def execute(self, context):
+        owner = manager()
+        record = owner.engine.records.get(self.job_id)
+        if not record or record.get("scope") != owner.studio.scope:
+            self.report({"ERROR"}, "Saved result is unavailable for this account")
+            return {"CANCELLED"}
+        folder = self.folder.strip().strip("/\\") or "Unsorted"
+        if any(part in {".", ".."} for part in folder.replace("\\", "/").split("/")):
+            self.report({"ERROR"}, "Folder names cannot contain . or .. path segments")
+            return {"CANCELLED"}
+        tags = list(dict.fromkeys(tag.strip()[:64] for tag in self.tags.split(",") if tag.strip()))[:30]
+        owner.engine.update(record, folder=folder[:160], tags=tags)
+        return {"FINISHED"}
+
+
+class MUAPI_OT_ImportMedia(bpy.types.Operator):
+    bl_idname = "muapi.import_media"
+    bl_label = "Import Media"
+    bl_options = {"REGISTER", "UNDO"}
+    job_id: bpy.props.StringProperty()
+    file_index: bpy.props.IntProperty(min=0)
+    destination: bpy.props.EnumProperty(items=[("EDITOR", "Load Image", ""), ("MATERIAL", "Apply to Selected Object", ""),
+        ("CAMERA", "Camera Background", ""), ("PLANE", "Camera-facing Image Plane", ""),
+        ("WORLD", "World Environment (Equirectangular)", ""), ("VSE", "Add to Timeline", "")])
+    frame: bpy.props.IntProperty(name="Start Frame", default=1)
+    duration: bpy.props.IntProperty(name="Image Duration", default=72, min=1)
+
+    def invoke(self, context, event):
+        self.frame = context.scene.frame_current
+        return self.execute(context)
+
+    def execute(self, context):
+        owner = manager()
+        try:
+            path = saved_file(self.job_id, self.file_index)
+            kind = file_kind(path)
+            if kind not in {"image", "video", "audio"}:
+                raise ValueError("Use the 3D import action for models")
+            record = owner.engine.records[self.job_id]
+            key = list(record["downloaded_files"])[self.file_index]
+            applications = record.get("applications", {})
+            if applications.get(key) == "applying":
+                raise ValueError("Previous import was interrupted; inspect the scene before importing manually")
+            obj = context.active_object
+            if kind == "image" and self.destination == "MATERIAL" and (not obj or not hasattr(obj.data, "materials")):
+                raise ValueError("Select an object that supports materials")
+            camera = context.scene.camera
+            if kind == "image" and self.destination in {"CAMERA", "PLANE"} and not camera:
+                raise ValueError("Set an active camera before applying this image")
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        scene = context.scene
+        previous_data = obj.data if obj and self.destination == "MATERIAL" else None
+        before = {name: set(getattr(bpy.data, name)) for name in ("images", "materials", "meshes", "curves")}
+        created_plane = None
+        camera_slot = None
+        previous_world = scene.world
+        camera_backgrounds_before = set(scene.camera.data.background_images) if scene.camera else set()
+        from .importers import (_vse_editable_strips, _fit_movie_strip_to_target,
+                                _schedule_fit_retry, _refresh_vse_for_scene)
+        had_editor = scene.sequence_editor is not None
+        existing_strips = set(_vse_editable_strips(scene.sequence_editor)) if had_editor else set()
+        editors = [(area.spaces.active, area.spaces.active.image) for window in context.window_manager.windows
+                   for area in window.screen.areas if area.type == "IMAGE_EDITOR"]
+        try:
+            owner.engine.update(record, applications={**applications, key: "applying"})
+            if kind == "image" and self.destination != "VSE":
+                image = bpy.data.images.load(str(path), check_existing=True)
+                if image not in before["images"]:
+                    image.name = "MuAPI " + path.stem
+                if self.destination == "MATERIAL":
+                    obj.data = obj.data.copy()
+                    material = bpy.data.materials.new("MuAPI " + path.stem)
+                    material.use_nodes = True
+                    tree = material.node_tree
+                    texture = tree.nodes.new("ShaderNodeTexImage")
+                    texture.image = image
+                    shader = next(node for node in tree.nodes if node.type == "BSDF_PRINCIPLED")
+                    tree.links.new(texture.outputs["Color"], shader.inputs["Base Color"])
+                    tree.links.new(texture.outputs["Alpha"], shader.inputs["Alpha"])
+                    if obj.data.materials:
+                        obj.data.materials[obj.active_material_index] = material
+                    else:
+                        obj.data.materials.append(material)
+                elif self.destination == "CAMERA":
+                    camera_slot = scene.camera.data.background_images.new()
+                    camera_slot.image = image
+                    scene.camera.data.show_background_images = True
+                elif self.destination == "PLANE":
+                    from mathutils import Matrix
+                    width, height = max(1, image.size[0]), max(1, image.size[1])
+                    aspect = width / height
+                    plane_width, plane_height = (aspect, 1.0) if aspect >= 1 else (1.0, 1.0 / aspect)
+                    mesh = bpy.data.meshes.new("MuAPI Image Plane")
+                    mesh.from_pydata([(-plane_width / 2, -plane_height / 2, 0),
+                                      (plane_width / 2, -plane_height / 2, 0),
+                                      (plane_width / 2, plane_height / 2, 0),
+                                      (-plane_width / 2, plane_height / 2, 0)], [], [(0, 1, 2, 3)])
+                    created_plane = bpy.data.objects.new("MuAPI " + path.stem, mesh)
+                    scene.collection.objects.link(created_plane)
+                    created_plane.matrix_world = scene.camera.matrix_world @ Matrix.Translation((0, 0, -2.0))
+                    material = bpy.data.materials.new("MuAPI " + path.stem)
+                    material.use_nodes = True
+                    texture = material.node_tree.nodes.new("ShaderNodeTexImage")
+                    texture.image = image
+                    shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+                    material.node_tree.links.new(texture.outputs["Color"], shader.inputs["Base Color"])
+                    material.node_tree.links.new(texture.outputs["Alpha"], shader.inputs["Alpha"])
+                    created_plane.data.materials.append(material)
+                elif self.destination == "WORLD":
+                    world = bpy.data.worlds.new("MuAPI Environment " + path.stem)
+                    scene.world = world
+                    world.use_nodes = True
+                    nodes = world.node_tree.nodes
+                    background = next((node for node in nodes if node.type == "BACKGROUND"), None)
+                    output = next((node for node in nodes if node.type == "OUTPUT_WORLD"), None)
+                    if background is None:
+                        background = nodes.new("ShaderNodeBackground")
+                    if output is None:
+                        output = nodes.new("ShaderNodeOutputWorld")
+                    environment = nodes.new("ShaderNodeTexEnvironment")
+                    environment.image = image
+                    world.node_tree.links.new(environment.outputs["Color"], background.inputs["Color"])
+                    world.node_tree.links.new(background.outputs["Background"], output.inputs["Surface"])
+                else:
+                    for space, _ in editors:
+                        space.image = image
+            else:
+                editor = scene.sequence_editor_create()
+                strips = _vse_editable_strips(editor)
+                used = {strip.channel for strip in strips}
+                def channel():
+                    for value in range(1, 128):
+                        if value not in used:
+                            used.add(value)
+                            return value
+                    raise ValueError("No free timeline channel")
+                options = dict(name="MuAPI " + path.stem, filepath=str(path), channel=channel(), frame_start=self.frame)
+                if kind == "image":
+                    strip = strips.new_image(**options)
+                    strip.frame_final_duration = self.duration
+                elif kind == "audio":
+                    strips.new_sound(**options)
+                else:
+                    strip = strips.new_movie(**options)
+                    if not _fit_movie_strip_to_target(scene, strip, None, None):
+                        _schedule_fit_retry(scene, strip, None, None)
+                    try:
+                        sound = strips.new_sound(name=options["name"] + " audio", filepath=str(path), channel=channel(), frame_start=self.frame)
+                        if sound.frame_duration <= 1:
+                            strips.remove(sound)
+                        elif sound.frame_final_end != strip.frame_final_end:
+                            sound.frame_final_end = strip.frame_final_end
+                    except RuntimeError:
+                        pass  # Silent movies are valid.
+                    if scene.render.use_sequencer:
+                        scene.render.use_sequencer = False
+                    _refresh_vse_for_scene(scene)
+            owner.engine.update(record, applications={**applications, key: "applied"}, application="applied", error=None)
+        except Exception as error:
+            if previous_data is not None:
+                obj.data = previous_data
+            if created_plane:
+                bpy.data.objects.remove(created_plane, do_unlink=True)
+            scene.world = previous_world
+            if scene.camera:
+                for slot in set(scene.camera.data.background_images) - camera_backgrounds_before:
+                    scene.camera.data.background_images.remove(slot)
+            if scene.sequence_editor:
+                strips = _vse_editable_strips(scene.sequence_editor)
+                for strip in set(strips) - existing_strips:
+                    strips.remove(strip)
+                if not had_editor:
+                    scene.sequence_editor_clear()
+            for space, image in editors:
+                space.image = image
+            for name, old in before.items():
+                blocks = getattr(bpy.data, name)
+                for block in set(blocks) - old:
+                    blocks.remove(block, do_unlink=True)
+            owner.engine.update(record, applications={**applications, key: "pending"}, error=f"Media import failed: {error}")
+            self.report({"ERROR"}, f"Media import failed: {error}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+def draw_library(layout, context):
+    owner = manager()
+    studio = owner.studio
+    state = context.scene.muapi_library
+    layout.prop(state, "source", expand=True)
+    layout.prop(state, "search", text="", icon="VIEWZOOM")
+    search = state.search.lower()
+    if state.source == "CLOUD":
+        row = layout.row()
+        row.enabled = not studio.busy
+        row.operator("muapi.history")
+        if studio.cursor:
+            row.operator("muapi.history", text="Load More").more = True
+        if studio.message:
+            layout.label(text=studio.message)
+        for item in studio.history:
+            if search and search not in (str(item.get("model", "")) + str(item["request_id"])).lower():
+                continue
+            box = layout.box()
+            box.label(text=str(item.get("model") or item["request_id"]))
+            box.label(text=f"{item.get('status', 'unknown')} | {item.get('created_at', '')}")
+            if str(item.get("status", "")).lower() not in {"failed", "cancelled"}:
+                box.operator("muapi.recover_history").request_id = str(item["request_id"])
+        return
+    records = sorted(owner.engine.records.values(), key=lambda r: r["created"], reverse=True)
+    layout.prop(state, "reuse_lane")
+    filters = layout.row(align=True)
+    filters.prop(state, "folder_filter", text="Folder")
+    filters.prop(state, "tag_filter", text="Tag")
+    for record in records:
+        tags = record.get("tags", [])
+        if (record["scope"] != studio.scope or search and search not in record["label"].lower()
+                or state.folder_filter and state.folder_filter.casefold() not in record.get("folder", "Unsorted").casefold()
+                or state.tag_filter and not any(state.tag_filter.casefold() in tag.casefold() for tag in tags)):
+            continue
+        box = layout.box()
+        box.label(text=record["label"] + " | " + record["status"])
+        box.label(text=f"{record.get('folder', 'Unsorted')} | {', '.join(tags) if tags else 'No tags'}")
+        box.operator("muapi.organize_job", text="Organize", icon="FILE_FOLDER").job_id = record["job_id"]
+        if record.get("error"):
+            box.label(text=record["error"], icon="ERROR")
+        if record["job_id"] not in owner.engine.running:
+            box.operator("muapi.resume_job", text="Recover / Retry Download").job_id = record["job_id"]
+        for index, filename in enumerate(record["downloaded_files"].values()):
+            filebox = box.box()
+            filebox.label(text=Path(filename).name)
+            kind = file_kind(filename)
+            if filename in studio.icons:
+                filebox.template_icon(icon_value=studio.icons[filename].icon_id, scale=6)
+            elif filename in studio.preview_pending:
+                filebox.label(text="Preparing preview...")
+            if filename in studio.preview_errors:
+                filebox.label(text=studio.preview_errors[filename])
+            row = filebox.row(align=True)
+            row.operator_context = "INVOKE_DEFAULT"
+            if kind != "model_3d":
+                action = row.operator("muapi.media_preview", text="Waveform (30s)" if kind == "audio" else "Preview")
+                action.job_id, action.file_index = record["job_id"], index
+                reuse = row.operator("muapi.use_as_input", text="Use in " + state.reuse_lane.replace("MODEL_3D", "3D").title(), icon="DECORATE_LINKED")
+                reuse.job_id, reuse.file_index, reuse.lane = record["job_id"], index, state.reuse_lane
+                action = row.operator("muapi.open_media")
+                action.job_id, action.file_index = record["job_id"], index
+                action = row.operator("muapi.import_media", text="Load Image" if kind == "image" else "Add to Timeline")
+                action.job_id, action.file_index = record["job_id"], index
+                if kind == "image":
+                    row = filebox.row(align=True)
+                    row.operator_context = "INVOKE_DEFAULT"
+                    for destination, label in (("MATERIAL", "Apply to Selected"), ("CAMERA", "Set Camera Background"),
+                                               ("PLANE", "Create Image Plane"), ("WORLD", "Apply as World Environment"),
+                                               ("VSE", "Add to Timeline")):
+                        action = row.operator("muapi.import_media", text=label)
+                        action.job_id, action.file_index, action.destination = record["job_id"], index, destination
+            else:
+                row.operator("muapi.import_job").job_id = record["job_id"]
+                reuse = row.operator("muapi.use_as_input", text="Use in 3D", icon="DECORATE_LINKED")
+                reuse.job_id, reuse.file_index, reuse.lane = record["job_id"], index, "MODEL_3D"
+
+
+class MUAPI_OT_Studio(bpy.types.Operator):
+    bl_idname = "muapi.studio"
+    bl_label = "MuAPI Studio"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=800)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+    def draw(self, context):
+        state = context.scene.muapi_library
+        self.layout.prop(state, "page", expand=True)
+        if state.page == "LIBRARY":
+            draw_library(self.layout, context)
+        else:
+            self.layout.prop(context.scene.muapi_props, "active_tab", expand=True)
+            from .catalog_ui import draw_catalog
+            draw_catalog(self.layout, context)
+
+
+class MUAPI_PT_Library(bpy.types.Panel):
+    bl_label = "MuAPI Library"
+    bl_idname = "MUAPI_PT_Library"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "MuAPI"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        draw_library(self.layout, context)
+
+
+class MUAPI_PT_VSELibrary(MUAPI_PT_Library):
+    bl_idname = "MUAPI_PT_VSELibrary"
+    bl_space_type = "SEQUENCE_EDITOR"
+
+
+CLASSES = (MUAPI_LibraryState, MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
+           MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
+           MUAPI_PT_Library, MUAPI_PT_VSELibrary)

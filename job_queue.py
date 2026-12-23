@@ -1,375 +1,298 @@
-from __future__ import annotations
-
-import tempfile
+"""Main-thread Blender bridge for the durable, bpy-free job engine."""
+import queue
 import time
-import traceback
-import uuid
-import urllib.request
-import urllib.error
-import json
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
-
 import bpy
+from .core.runtime import ACTIVE, Client, Engine, scope_for
 
-from .utils import requires_internet_access
-
-_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="muapi")
-
-
-def _format_error(e: Exception) -> str:
-    error_type = type(e).__name__
-    msg = str(e)
-
-    if isinstance(e, urllib.error.HTTPError):
-        try:
-            body = json.loads(e.read().decode("utf-8"))
-            if isinstance(body, dict):
-                detail = body.get("detail")
-                if isinstance(detail, dict):
-                    err_msg = detail.get("error") or detail.get("msg")
-                    if err_msg:
-                        return f"HTTP {e.code}: {err_msg}"
-                elif isinstance(detail, str):
-                    return f"HTTP {e.code}: {detail}"
-            return f"HTTP {e.code}: {body}"
-        except Exception:
-            return f"HTTP {e.code}: {msg}"
-
-    return f"{error_type}: {msg}"
+_retired = []
 
 
 class MuapiJob:
-    """
-    Tracks a single MuAPI request running in a background thread.
-    """
-
-    def __init__(
-        self,
-        endpoint: str,
-        arguments: dict[str, Any],
-        on_complete: Callable[["MuapiJob"], None],
-        *,
-        job_id: str | None = None,
-        label: str = "",
-        download_keys: list[str] | None = None,
-    ) -> None:
-        self.job_id = job_id or uuid.uuid4().hex[:12]
-        self.endpoint = endpoint
-        self.arguments = arguments
+    def __init__(self, endpoint, arguments, on_complete=None, *, job_id=None,
+                 label="", download_keys=None, kind="media"):
+        self.record = dict(endpoint=endpoint, arguments=arguments, label=label or endpoint,
+                           download_keys=download_keys or [], kind=kind, job_id=job_id,
+                           status="pending", result=None, downloaded_files={}, error=None)
         self.on_complete = on_complete
-        self.label = label or endpoint
-        self.download_keys = download_keys or []
 
-        self.status: str = "pending"  # pending | running | complete | error
-        self.progress: float = 0.0
-        self.progress_message: str = ""
-        self.result: dict[str, Any] | None = None
-        self.downloaded_files: dict[str, str] = {}  # key → local path
-        self.error: str | None = None
-        self.request_id: str | None = None
-        self.start_time: float | None = None
-        self.end_time: float | None = None
-        self._future = None
-        self._api_key: str | None = None
-        self._server_url: str = "https://api.muapi.ai"
-
-    @requires_internet_access
-    def submit(self) -> None:
-        from .preferences import get_api_key, get_server_url
-
-        self._api_key = get_api_key()
-        self._server_url = get_server_url()
-        if not self._api_key:
-            self.error = "No MuAPI key configured. Set it in Addon Preferences."
-            self.status = "error"
-            print(f"MuAPI: {self.error}")
-            return
-
-        self.status = "running"
-        self.start_time = time.time()
-        self._future = _executor.submit(self._run)
-
-    def _run(self) -> None:
-        """
-        Execute in background thread - no bpy calls allowed here!
-        """
-        try:
-            import os
-            from .utils import upload_file
-
-            # Pre-process arguments to upload files
-            processed_args = {}
-            for k, v in self.arguments.items():
-                if isinstance(v, str) and os.path.exists(v) and os.path.isfile(v):
-                    print(f"MuAPI: Uploading local file {v} before generation...")
-                    s3_url = upload_file(v)
-                    processed_args[k] = s3_url
-                    if "muapi_tmp_" in os.path.basename(v):
-                        try:
-                            os.remove(v)
-                        except Exception:
-                            pass
-                elif isinstance(v, list):
-                    uploaded_list = []
-                    for item in v:
-                        if isinstance(item, str) and os.path.exists(item) and os.path.isfile(item):
-                            print(f"MuAPI: Uploading local file in list {item} before generation...")
-                            s3_url = upload_file(item)
-                            uploaded_list.append(s3_url)
-                            if "muapi_tmp_" in os.path.basename(item):
-                                try:
-                                    os.remove(item)
-                                except Exception:
-                                    pass
-                        else:
-                            uploaded_list.append(item)
-                    processed_args[k] = uploaded_list
-                else:
-                    processed_args[k] = v
-
-            # Step 1: Submit generation job
-            url = f"{self._server_url}/api/v1/{self.endpoint.lstrip('/')}"
-            req_data = json.dumps(processed_args).encode("utf-8")
-            req = urllib.request.Request(
-                url,
-                data=req_data,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._api_key}",
-                },
-                method="POST"
-            )
-
-            print(f"MuAPI: Submitting to {url}")
-            with urllib.request.urlopen(req) as resp:
-                resp_json = json.loads(resp.read().decode("utf-8"))
-
-            self.request_id = resp_json.get("request_id")
-            if not self.request_id:
-                # If it completed synchronously
-                self.result = resp_json
-                self._download_results(resp_json)
-                self.status = "complete"
-                self.end_time = time.time()
-                return
-
-            print(f"MuAPI: Job {self.endpoint} submitted with ID: {self.request_id}")
-
-            # Step 2: Poll status
-            poll_url = f"{self._server_url}/api/v1/predictions/{self.request_id}/result"
-            poll_req = urllib.request.Request(
-                poll_url,
-                headers={
-                    "Authorization": f"Bearer {self._api_key}",
-                },
-                method="GET"
-            )
-
-            poll_count = 0
-            while True:
-                time.sleep(2.0)
-                poll_count += 1
-                try:
-                    with urllib.request.urlopen(poll_req) as poll_resp:
-                        poll_json = json.loads(poll_resp.read().decode("utf-8"))
-                except urllib.error.HTTPError as he:
-                    # Check if error message is inside the response
-                    try:
-                        err_json = json.loads(he.read().decode("utf-8"))
-                        if isinstance(err_json, dict) and "detail" in err_json:
-                            detail = err_json["detail"]
-                            if isinstance(detail, dict) and detail.get("status") == "failed":
-                                self.error = detail.get("error") or "Generation failed"
-                                self.status = "error"
-                                self.end_time = time.time()
-                                return
-                    except Exception:
-                        pass
-                    raise he
-
-                status = poll_json.get("status") if isinstance(poll_json, dict) else None
-                
-                # If there is no 'status' key or status is completed, we are done
-                # Note: Completed prediction results might return raw output dict directly without status envelope
-                if not isinstance(poll_json, dict) or status is None or status == "completed":
-                    self.result = poll_json
-                    self._download_results(poll_json)
-                    self.status = "complete"
-                    self.end_time = time.time()
-                    print(f"MuAPI: Job {self.request_id} completed successfully")
-                    return
-                elif status == "failed":
-                    self.error = poll_json.get("error") or "Generation failed"
-                    self.status = "error"
-                    self.end_time = time.time()
-                    return
-                else:
-                    self.progress_message = f"Processing... ({poll_count * 2}s)"
-                    print(f"MuAPI: Polling {self.request_id} - status: {status}")
-
-        except Exception as e:
-            self.error = _format_error(e)
-            self.status = "error"
-            if self.request_id:
-                self.error = f"[{self.request_id}] {self.error}"
-            self.end_time = time.time()
-            print(f"MuAPI: Job {self.job_id} [{self.request_id or '?'}] failed: {self.error}")
-            traceback.print_exc()
-
-    @requires_internet_access
-    def _download_results(self, result: dict[str, Any]) -> None:
-        for key in self.download_keys:
-            url = self._extract_url(result, key)
-            if not url:
-                continue
-
-            ext = Path(url.split("?")[0]).suffix or ".bin"
-            tmp = tempfile.NamedTemporaryFile(
-                prefix=f"muapi_{self.job_id}_",
-                suffix=ext,
-                delete=False,
-            )
-            tmp.close()
-
-            try:
-                urllib.request.urlretrieve(url, tmp.name)
-                self.downloaded_files[key] = tmp.name
-                print(f"MuAPI: Downloaded {key} to {tmp.name}")
-            except Exception as e:
-                print(f"MuAPI: Failed to download {key} ({url}): {e}")
-
-    @staticmethod
-    def _extract_url(data: Any, key: str) -> str | None:
-        parts = key.split(".")
-        current = data
-        for part in parts:
-            if current is None:
-                return None
-            if isinstance(current, dict):
-                current = current.get(part)
-            elif isinstance(current, (list, tuple)):
-                try:
-                    current = current[int(part)]
-                except (IndexError, ValueError):
-                    return None
-            else:
-                return None
-        return current if isinstance(current, str) else None
+    def __getattr__(self, name):
+        if name in self.record:
+            return self.record[name]
+        raise AttributeError(name)
 
     @property
-    def is_done(self) -> bool:
-        return self.status in ("complete", "error")
-
-    @property
-    def duration_seconds(self) -> float | None:
-        if self.start_time is None:
-            return None
-        end = self.end_time or time.time()
-        return end - self.start_time
-
-    @property
-    def duration_str(self) -> str:
-        dur = self.duration_seconds
-        if dur is None:
-            return ""
-        if dur < 60:
-            return f"{dur:.1f}s"
-        mins = int(dur // 60)
-        secs = int(dur % 60)
-        return f"{mins}m {secs}s"
-
-    @property
-    def start_time_str(self) -> str:
-        if self.start_time is None:
-            return ""
-        dt = datetime.fromtimestamp(self.start_time)
-        return f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
-
-    @property
-    def endpoint_short(self) -> str:
+    def endpoint_short(self):
         return self.endpoint.strip("/").split("/")[-1]
+
+    @property
+    def duration_str(self):
+        start = self.record.get("created", time.time())
+        end = time.time() if self.status in ACTIVE else self.record.get("updated", start)
+        return f"{max(0, end - start):.0f}s"
+
+    @property
+    def start_time_str(self):
+        return datetime.fromtimestamp(self.record.get("created", time.time())).strftime("%H:%M")
+
+    @property
+    def progress_message(self):
+        return self.status.replace("_", " ").title()
 
 
 class JobManager:
-    """
-    Manages active MuAPI jobs, polls completion via bpy.app.timers.
-    """
+    _instance = None
 
-    _instance: JobManager | None = None
-
-    def __init__(self) -> None:
-        self.jobs: dict[str, MuapiJob] = {}
-        self.history: list[MuapiJob] = []
-        self._timer_running = False
-        self._max_history = 20
+    def __init__(self):
+        if any(engine.running for engine in _retired):
+            raise RuntimeError("MuAPI workers are finishing shutdown. Enable the extension again shortly.")
+        _retired.clear()
+        directory = bpy.utils.extension_path_user(__package__, path="jobs", create=True)
+        self.engine = Engine(directory)
+        self.origins = {}
+        self.callbacks = {}
+        from .catalog_ui import CatalogController
+        self.catalog = CatalogController(self, bpy.utils.extension_path_user(__package__, path="catalog", create=True))
+        self.catalog.sync()
+        from .studio_ui import StudioController
+        self.studio = StudioController(self)
+        self.studio.sync()
+        self._timer = self._poll
+        bpy.app.timers.register(self._timer, first_interval=0.5, persistent=True)
 
     @classmethod
-    def get(cls) -> JobManager:
+    def get(cls):
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
 
     @classmethod
-    def reset(cls) -> None:
-        cls._instance = None
+    def reset(cls):
+        if cls._instance is not None:
+            manager = cls._instance
+            if bpy.app.timers.is_registered(manager._timer):
+                bpy.app.timers.unregister(manager._timer)
+            manager.origins.clear()
+            manager.callbacks.clear()
+            manager.catalog.close()
+            manager.studio.close()
+            manager.engine.close()
+            _retired.append(manager.engine)
+            cls._instance = None
 
-    def submit(self, job: MuapiJob) -> MuapiJob:
-        self.jobs[job.job_id] = job
-        job.submit()
-        if not self._timer_running:
-            bpy.app.timers.register(self._poll, first_interval=0.5)
-            self._timer_running = True
+    def invalidate_scene(self):
+        self.origins.clear()
+        self.callbacks.clear()
+        self.catalog.invalidate()
+        self.studio.invalidate()
+
+    @staticmethod
+    def connection():
+        from .preferences import get_api_key, get_server_url
+        if not bpy.app.online_access:
+            raise ValueError("Enable Blender Online Access before using MuAPI")
+        key = get_api_key()
+        if not key:
+            raise ValueError("Set your MuAPI API key in extension preferences")
+        return Client(get_server_url(), key)
+
+    def submit(self, job):
+        from .preferences import get_output_dir, get_auto_import
+        client = self.connection()
+        scene = bpy.context.scene
+        record = self.engine.submit(job.endpoint, job.arguments, client, get_output_dir(),
+                                    job.download_keys, label=job.label, kind=job.kind,
+                                    auto_import=get_auto_import(), estimate=job.record.get("estimate"))
+        job.record = record
+        self.origins[job.job_id] = (scene, tuple(scene.cursor.location), scene.frame_current)
+        if job.on_complete:
+            self.callbacks[job.job_id] = job.on_complete
         return job
 
-    def cancel(self, job_id: str) -> bool:
-        job = self.jobs.get(job_id)
-        if job and job._future:
-            job._future.cancel()
-            job.status = "error"
-            job.error = "Cancelled"
-            return True
-        return False
+    def resume(self, job_id, request_id=None):
+        self.origins.pop(job_id, None)
+        self.callbacks.pop(job_id, None)
+        self.engine.resume(job_id, self.connection(), request_id)
 
-    def _poll(self) -> float | None:
-        done_ids = []
+    def cancel(self, job_id):
+        self.engine.pause(job_id)
+        self.origins.pop(job_id, None)
+        self.callbacks.pop(job_id, None)
 
-        for job_id in list(self.jobs):
-            job = self.jobs.get(job_id)
-            if job is None or not job.is_done:
-                continue
-            done_ids.append(job_id)
-            self.history.append(job)
-            if len(self.history) > self._max_history:
-                self.history.pop(0)
-            try:
-                job.on_complete(job)
-            except Exception as e:
-                print(f"MuAPI: Error in completion handler: {e}")
-                traceback.print_exc()
-
-        for jid in done_ids:
-            self.jobs.pop(jid, None)
-
-        if self.jobs:
-            try:
-                for window in bpy.context.window_manager.windows:
-                    for area in window.screen.areas:
-                        if area.type == "VIEW_3D":
-                            area.tag_redraw()
-            except Exception:
-                pass
-            return 0.5
-        else:
-            self._timer_running = False
-            return None
+    @staticmethod
+    def wrap(record):
+        job = MuapiJob(record["endpoint"], record["arguments"])
+        job.record = record
+        return job
 
     @property
-    def active_count(self) -> int:
-        return len(self.jobs)
+    def jobs(self):
+        return {key: self.wrap(r) for key, r in self.engine.records.items() if key in self.engine.running}
 
     @property
-    def active_jobs(self) -> list[MuapiJob]:
+    def history(self):
+        return sorted([self.wrap(r) for key, r in self.engine.records.items()
+                       if key not in self.engine.running], key=lambda j: j.record["created"])
+
+    @property
+    def active_jobs(self):
         return list(self.jobs.values())
+
+    @property
+    def active_count(self):
+        return len(self.engine.running)
+
+    def _poll(self):
+        from .preferences import get_auto_import
+        self.catalog.poll()
+        self.studio.sync()
+        if not bpy.app.online_access:
+            for key in list(self.engine.running):
+                self.cancel(key)
+        while True:
+            try:
+                key = self.engine.events.get_nowait()
+            except queue.Empty:
+                break
+            record = self.engine.records[key]
+            origin = self.origins.pop(key, None)
+            callback = self.callbacks.pop(key, None)
+            if record["status"] != "complete" or not record["auto_import"] or not get_auto_import() or not origin:
+                continue
+            try:
+                client = self.connection()
+                if scope_for(client.server, client.key) != record["scope"] or bpy.context.scene != origin[0]:
+                    continue
+                if record["kind"] == "model_3d":
+                    bpy.ops.muapi.import_job(job_id=key, location=origin[1])
+                elif record["kind"] in {"image", "video", "audio"}:
+                    bpy.ops.muapi.import_media(job_id=key, file_index=0, frame=origin[2])
+                elif callback:
+                    callback(self.wrap(record))
+            except Exception as error:
+                self.engine.update(record, error=f"Saved result needs manual import ({type(error).__name__})")
+        wm = getattr(bpy.context, "window_manager", None)
+        for window in wm.windows if wm else ():
+            for area in window.screen.areas:
+                if area.type in {"VIEW_3D", "SEQUENCE_EDITOR"}:
+                    area.tag_redraw()
+        return 0.5
+
+
+class MUAPI_OT_ResumeJob(bpy.types.Operator):
+    bl_idname = "muapi.resume_job"
+    bl_label = "Resume / Retry Download"
+    bl_description = "Recover this request without submitting another generation"
+    job_id: bpy.props.StringProperty()
+    request_id: bpy.props.StringProperty(name="MuAPI Request ID", description="Find the original request in MuAPI history")
+
+    def invoke(self, context, event):
+        record = JobManager.get().engine.records[self.job_id]
+        if not record.get("request_id") and record.get("result") is None:
+            return context.window_manager.invoke_props_dialog(self)
+        return self.execute(context)
+
+    def draw(self, context):
+        self.layout.label(text="Recover an existing generation from MuAPI history.")
+        self.layout.prop(self, "request_id")
+
+    def execute(self, context):
+        try:
+            JobManager.get().resume(self.job_id, self.request_id or None)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_PauseJob(bpy.types.Operator):
+    bl_idname = "muapi.pause_job"
+    bl_label = "Stop Local Processing"
+    bl_description = "Stop local work; the remote generation may continue and incur charges"
+    job_id: bpy.props.StringProperty()
+
+    def execute(self, context):
+        JobManager.get().cancel(self.job_id)
+        self.report({"INFO"}, "Stopping local processing. Remote generation is not cancelled.")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_ImportJob(bpy.types.Operator):
+    bl_idname = "muapi.import_job"
+    bl_label = "Import into Current Scene"
+    bl_description = "Import the saved model at the 3D cursor in the current scene"
+    bl_options = {"REGISTER", "UNDO"}
+    job_id: bpy.props.StringProperty()
+    location: bpy.props.FloatVectorProperty(size=3)
+
+    def invoke(self, context, event):
+        self.location = context.scene.cursor.location
+        return self.execute(context)
+
+    def execute(self, context):
+        manager = JobManager.get()
+        record = manager.engine.records.get(self.job_id)
+        if not record or record["status"] != "complete":
+            self.report({"ERROR"}, "Download the model before importing")
+            return {"CANCELLED"}
+        if record["application"] == "applying":
+            self.report({"ERROR"}, "Previous import was interrupted. Inspect the scene and saved model before importing manually.")
+            return {"CANCELLED"}
+        paths = list(record["downloaded_files"].values())
+        if not paths or not Path(paths[0]).is_file():
+            self.report({"ERROR"}, "Saved model is missing. Retry the download.")
+            return {"CANCELLED"}
+        if Path(paths[0]).suffix.lower() == ".zip":
+            try:
+                from .core.archive import resolve_model_archive
+                paths[0] = resolve_model_archive(paths[0])
+            except Exception as error:
+                self.report({"ERROR"}, f"Could not prepare model archive: {error}")
+                return {"CANCELLED"}
+        if Path(paths[0]).suffix.lower() not in {".glb", ".gltf", ".obj"}:
+            self.report({"ERROR"}, "This result is not a supported standalone model")
+            return {"CANCELLED"}
+        before = set(bpy.data.objects)
+        data_before = {name: set(getattr(bpy.data, name)) for name in
+                       ("meshes", "materials", "images", "textures", "armatures", "cameras", "lights", "collections")}
+        selection = list(context.selected_objects)
+        active = context.view_layer.objects.active
+        try:
+            manager.engine.update(record, application="applying")
+            from .importers import import_glb, import_obj
+            importer = import_obj if Path(paths[0]).suffix.lower() == ".obj" else import_glb
+            objects = importer(paths[0], name=f"muapi_3d_{self.job_id[:12]}", location=self.location)
+            if not objects:
+                raise ValueError("Model contained no objects")
+            manager.engine.update(record, application="applied", error=None)
+        except Exception as error:
+            for obj in set(bpy.data.objects) - before:
+                bpy.data.objects.remove(obj, do_unlink=True)
+            for name, existing in data_before.items():
+                collection = getattr(bpy.data, name)
+                for block in set(collection) - existing:
+                    collection.remove(block, do_unlink=True)
+            for obj in selection:
+                obj.select_set(True)
+            context.view_layer.objects.active = active
+            manager.engine.update(record, application="pending", error=f"Import failed: {type(error).__name__}")
+            self.report({"ERROR"}, "Import failed; saved model retained for inspection or retry")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class MUAPI_OT_OpenJobFolder(bpy.types.Operator):
+    bl_idname = "muapi.open_job_folder"
+    bl_label = "Open Saved Files"
+    job_id: bpy.props.StringProperty()
+
+    def execute(self, context):
+        from .utils import open_folder
+        record = JobManager.get().engine.records[self.job_id]
+        directory = Path(record["output_dir"]) / ("muapi_" + self.job_id)
+        if not directory.is_dir():
+            self.report({"ERROR"}, "No files have been saved for this job yet")
+            return {"CANCELLED"}
+        open_folder(str(directory))
+        return {"FINISHED"}

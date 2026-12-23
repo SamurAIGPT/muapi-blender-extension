@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 import bpy
 
@@ -14,11 +12,11 @@ class MuapiSceneProperties(bpy.types.PropertyGroup):
     active_tab: bpy.props.EnumProperty(
         name="Workflow",
         items=[
-            # ("IMAGE", "Image Gen", "Generate and style images", "IMAGE_DATA", 0),
-            # ("VIDEO", "Video Gen", "Generate and animate video clips", "PLAY", 1),
-            # ("AUDIO", "Audio Gen", "Generate speech, sound effects, or music", "VOLUME_HIGH", 2),
-            # ("UTILITY", "AI Utilities", "Upscale, face swap, or background remover", "TOOL_PEN", 3),
             ("MODEL_3D", "3D Models", "Generate 3D meshes and models", "MESH_MONKEY", 0),
+            ("IMAGE", "Images", "Generate and edit images", "IMAGE_DATA", 1),
+            ("VIDEO", "Video", "Generate and transform video", "PLAY", 2),
+            ("AUDIO", "Audio", "Generate speech, sound effects and music", "SOUND", 3),
+            ("UTILITY", "Utilities", "Upscale, remove backgrounds and transform media", "TOOL_SETTINGS", 4),
         ],
         default="MODEL_3D",
     )
@@ -208,19 +206,21 @@ class BaseMainPanel:
 
         # Tab Selection Row
         row = layout.row(align=True)
-        row.prop(props, "active_tab", expand=True)
+        row.prop(props, "active_tab", text="Workflow")
         layout.separator()
 
-        # if props.active_tab == "IMAGE":
-        #     self.draw_image_tab(layout, props)
-        # elif props.active_tab == "VIDEO":
-        #     self.draw_video_tab(layout, props)
-        # elif props.active_tab == "AUDIO":
-        #     self.draw_audio_tab(layout, props)
-        # elif props.active_tab == "UTILITY":
-        #     self.draw_utility_tab(layout, props)
+        layout.operator("muapi.studio", text="Open Studio", icon="WINDOW")
         if props.active_tab == "MODEL_3D":
-            self.draw_3d_tab(layout, props)
+            state = context.scene.muapi_catalog
+            layout.prop(state, "source", expand=True)
+            if state.source == "CATALOG":
+                from .catalog_ui import draw_catalog
+                draw_catalog(layout, context)
+            else:
+                self.draw_3d_tab(layout, props)
+        else:
+            from .catalog_ui import draw_catalog
+            draw_catalog(layout, context)
 
     def draw_3d_tab(self, layout: bpy.types.UILayout, props: MuapiSceneProperties) -> None:
         box = layout.box()
@@ -370,12 +370,14 @@ class BaseJobsPanel:
                 box.label(text=job.error, icon="ERROR")
             elif job.progress_message:
                 box.label(text=job.progress_message)
+            action = box.operator("muapi.pause_job")
+            action.job_id = job.job_id
 
         # Completed jobs history
         if mgr.history:
             layout.separator()
             layout.label(text="Recent Jobs:", icon="TIME")
-            for job in reversed(mgr.history[-5:]):
+            for job in reversed(mgr.history):
                 box = layout.box()
                 row = box.row()
                 icon = "CHECKMARK" if job.status == "complete" else "ERROR"
@@ -391,6 +393,43 @@ class BaseJobsPanel:
                 row.label(text=" · ".join(meta_parts), icon="BLANK1")
                 if job.error:
                     box.label(text=job.error, icon="ERROR")
+                box.label(text=f"State: {job.status}")
+                if job.record.get("estimate"):
+                    box.label(text=f"Estimated: ${job.record['estimate']['amount_usd']} USD")
+                cost = job.record.get("actual_cost") or {}
+                if cost.get("amount_usd") is not None:
+                    box.label(text=f"Charged: ${cost['amount_usd']} USD")
+                if job.record.get("request_id"):
+                    box.label(text=f"Request: {job.request_id}")
+                box.operator_context = "INVOKE_DEFAULT"
+                action = box.operator("muapi.open_job_folder")
+                action.job_id = job.job_id
+                if job.status != "failed":
+                    action = box.operator("muapi.resume_job", text="Recover / Retry Download")
+                    action.job_id = job.job_id
+                if job.status == "complete" and job.kind == "model_3d":
+                    box.operator_context = "INVOKE_DEFAULT"
+                    action = box.operator("muapi.import_job", text=("Import Again" if job.record.get("application") == "applied" else "Import into Current Scene"))
+                    action.job_id = job.job_id
+                elif job.status == "complete" and job.kind in {"image", "video", "audio"}:
+                    files = list(job.record.get("downloaded_files", {}).values())
+                    if files:
+                        box.label(text=f"{len(files)} saved media result(s)")
+                    for index, filename in enumerate(files):
+                        row = box.row(align=True)
+                        row.label(text=filename.rsplit("\\", 1)[-1].rsplit("/", 1)[-1])
+                        action = row.operator("muapi.open_media", text="Open / Play", icon="FILE_FOLDER")
+                        action.job_id, action.file_index = job.job_id, index
+                        action = row.operator("muapi.media_preview", text="Preview", icon="IMAGE_DATA")
+                        action.job_id, action.file_index = job.job_id, index
+                        action = box.operator("muapi.import_media", text=("Load Image" if job.kind == "image" else "Add to Timeline"), icon="IMPORT")
+                        action.job_id, action.file_index = job.job_id, index
+                        if job.kind == "image":
+                            destinations = box.row(align=True)
+                            for destination, title in (("MATERIAL", "Apply to Selected"), ("CAMERA", "Camera Background"),
+                                                       ("PLANE", "Image Plane"), ("VSE", "Add to Timeline")):
+                                action = destinations.operator("muapi.import_media", text=title)
+                                action.job_id, action.file_index, action.destination = job.job_id, index, destination
 
         # Open Output Folder Action Button
         layout.separator()

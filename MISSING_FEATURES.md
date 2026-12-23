@@ -1,0 +1,40 @@
+# Missing Features (`muapi-blender-extension` vs `blender-plugin`)
+
+Comparison of the current `muapi-blender-extension` implementation against the `blender-plugin` (`Scenario`) reference checkout.
+
+## Summary
+
+`muapi-blender-extension` currently implements the core durable job engine, scoped disk storage, dynamic catalog/schema forms, pre-generation USD estimates, account balance checks, multi-lane Studio (`MODEL_3D`, `IMAGE`, `VIDEO`, `AUDIO`, `UTILITY`), local preview generation (FFmpeg), local/cloud history recovery, and basic scene imports (`GLB`/`OBJ`, Image Editor, single-image material assignment, VSE strips).
+
+The extension now also exports selected mesh objects to a local GLB for a model's `mesh_url` input, captures an active-camera still for image model inputs, and renders the scene frame range to MP4 for video inputs. These files enter the existing upload and estimate flow. The items below remain **not yet implemented** or partially supported.
+
+---
+
+## 1. Scene Captures & Mesh Export Inputs
+- **Viewport / Camera Render Capture (`Render Image`)**: Active-camera still and current 3D viewport capture are implemented and assigned to the model's image input.
+- **Timeline / Playblast Capture (`Render Video`)**: Rendering the scene animation range or a reduced-resolution camera animation playblast to MP4 is implemented. Camera-path planning / first-frame handoff remain missing.
+- **Selected Mesh Export Input**: Implemented for schema fields named `mesh_url`: select mesh objects in Object Mode, export one GLB to the configured output `inputs` folder, and use it as the selected model's uploaded input. Other model-specific mesh/file fields still require selecting a file or URL manually.
+
+## 2. Missing Generation Lanes & Specialized Workflows
+- **PBR Materials Lane**: MuAPI exposes Seed3D 3.0 Mesh to Texture in the 3D catalog, which accepts a GLB and reference photos and returns a textured GLB; Blender's GLB importer applies the returned materials. A dedicated material workflow and separately surfaced Albedo/Normal/Roughness/Metallic/AO/Height outputs are still missing, and the current API output contract does not expose these as separate files.
+- **Environment / 360 HDRI Lane**: Applying an existing equirectangular image result to the scene World shader is implemented. Live MuAPI catalog inspection found no model or schema promising HDRI, skybox, or equirectangular output, so dedicated generation remains blocked on a real backend contract.
+- **3D Mesh Edit & Gaussian Splat Support**: The real Seed3D 3.0 Mesh to Texture route is surfaced as a one-click catalog workflow for an exported selected GLB plus reference photos. Live catalog inspection found no geometry-edit or Gaussian-splat model/output contract; general geometry editing and `.splat`/point-cloud imports remain unsupported by MuAPI's current catalog.
+- **Blockout**: Turn a written scene description into a greybox 3D layout in the scene, with refine/rebuild support.
+- **Film Tasks**: Multi-shot JSON recipe pipeline (shot scene creation, timeline assembly, review scene composition, and MP4 export).
+- **Workflow Recipes**: Chained presets such as viewport-to-image, reference-to-3D, and render-to-video.
+
+## 3. Scene Application & Asset Management Gaps
+
+## 4. UI & UX Features
+- **Floating Viewport Composer**: Compact floating overlay/popover in the 3D Viewport for quick generation without keeping the N-panel open.
+- **Prompt Helpers**: In-form prompt expansion / translation / randomization tools.
+- **Browser Sign-In (OAuth)**: Web-browser login flow with session token storage instead of manually pasting an API key.
+- **Legacy Tab Cleanup**: `app.py` / `controllers/operators.py` still register legacy `IMAGE`/`VIDEO`/`AUDIO`/`UTILITY` operators that are no longer exposed in `BaseMainPanel`.
+
+## 5. Automation & Local MCP Server
+- **Local Blender MCP Server**: No local HTTP/stdio MCP server (`scenario/mcp` equivalent) for external AI agents to inspect the open Blender scene and run quoted/approved generations through the shared `Engine`.
+- **Headless CLI Entry Point**: No `--command` headless agent runner.
+
+## 6. Distribution, CI & Compatibility Tooling
+- **Remote Extension Repository (`index.json`)**: No hosted repository feed for native Blender auto-updates; distribution is manual via `scripts/package.py` (`dist/muapi-ai-<version>.zip`).
+- **CI & Cross-Platform Native Matrix**: `tests/blender_smoke.py` exists for local isolated `bpy` runs, but there is no automated CI workflow running native Blender checks across Windows/macOS/Linux and Blender 4.2–5.x.

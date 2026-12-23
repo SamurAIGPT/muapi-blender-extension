@@ -91,7 +91,8 @@ def import_glb(
     if location is not None:
         for obj in new_objects:
             if obj.parent is None:
-                obj.location = location
+                from mathutils import Vector
+                obj.location += Vector(location)
 
     return new_objects
 
@@ -117,7 +118,8 @@ def import_obj(
     if location is not None:
         for obj in new_objects:
             if obj.parent is None:
-                obj.location = location
+                from mathutils import Vector
+                obj.location += Vector(location)
 
     return new_objects
 

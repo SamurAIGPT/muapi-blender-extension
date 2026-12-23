@@ -6,6 +6,7 @@ import bpy
 
 from ..job_queue import MuapiJob, JobManager
 from ..models import MuapiModel
+from ..core.runtime import MODEL_KEYS
 
 
 def save_blender_image_to_temp(image: bpy.types.Image) -> str | None:
@@ -18,12 +19,16 @@ def save_blender_image_to_temp(image: bpy.types.Image) -> str | None:
     old_path = image.filepath_raw
     old_format = image.file_format
 
-    image.filepath_raw = tmp_file.name
-    image.file_format = "PNG"
-    image.save()
-
-    image.filepath_raw = old_path
-    image.file_format = old_format
+    try:
+        image.filepath_raw = tmp_file.name
+        image.file_format = "PNG"
+        image.save()
+    except Exception:
+        os.remove(tmp_file.name)
+        return None
+    finally:
+        image.filepath_raw = old_path
+        image.file_format = old_format
 
     return tmp_file.name
 
@@ -97,8 +102,8 @@ class MUAPI_OT_GenerateImage(bpy.types.Operator):
 
                     img = import_image_to_editor(local_path, name=f"muapi_{job.job_id}")
                     # Apply to selected object material if auto import is enabled
-                    prefs = bpy.context.preferences.addons[__package__].preferences
-                    if prefs.auto_import and bpy.context.active_object:
+                    from ..preferences import get_auto_import
+                    if get_auto_import() and bpy.context.active_object:
                         apply_texture_to_object(bpy.context.active_object, img)
                         print("MuAPI: Auto-applied generated texture to selected object")
                 else:
@@ -413,8 +418,16 @@ class MUAPI_OT_Generate3DModel(bpy.types.Operator):
             self.report({"ERROR"}, f"Unknown model: {model_name}")
             return {"CANCELLED"}
 
+        try:
+            JobManager.connection()
+        except ValueError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         args = {}
         if model_name in ("TripoP1TextTo3D", "TripoH31TextTo3D", "Meshy6TextTo3D"):
+            if not props.model_3d_prompt.strip():
+                self.report({"ERROR"}, "Enter a prompt before generating")
+                return {"CANCELLED"}
             args = {
                 "prompt": props.model_3d_prompt,
             }
@@ -468,8 +481,12 @@ class MUAPI_OT_Generate3DModel(bpy.types.Operator):
             temp_paths = []
             for img in images_to_save:
                 path = save_blender_image_to_temp(img)
-                if path:
-                    temp_paths.append(path)
+                if not path:
+                    for saved in temp_paths:
+                        os.remove(saved)
+                    self.report({"ERROR"}, "Could not save every input image")
+                    return {"CANCELLED"}
+                temp_paths.append(path)
 
             args = {
                 "images_list": temp_paths,
@@ -482,34 +499,22 @@ class MUAPI_OT_Generate3DModel(bpy.types.Operator):
                 args["should_texture"] = True
                 args["topology"] = "triangle"
 
-        def on_complete(job: MuapiJob):
-            if job.status == "complete" and job.result:
-                local_path = (
-                    job.downloaded_files.get("outputs.0")
-                    or job.downloaded_files.get("url")
-                )
-                if local_path and os.path.exists(local_path):
-                    ext = os.path.splitext(local_path)[1].lower()
-                    location = bpy.context.scene.cursor.location
-                    if ext in (".glb", ".gltf"):
-                        from ..importers import import_glb
-                        import_glb(local_path, name=f"muapi_3d_{job.job_id}", location=location)
-                    elif ext == ".obj":
-                        from ..importers import import_obj
-                        import_obj(local_path, name=f"muapi_3d_{job.job_id}", location=location)
-                    print(f"MuAPI: Successfully imported 3D model: {local_path}")
-                else:
-                    print("MuAPI: No output model file downloaded")
-
         job = MuapiJob(
             endpoint=model_cls.endpoint,
             arguments=args,
-            on_complete=on_complete,
             label=model_cls.display_name,
-            download_keys=["outputs.0", "url"],
+            kind="model_3d",
+            download_keys=MODEL_KEYS,
         )
-
-        JobManager.get().submit(job)
+        try:
+            JobManager.get().submit(job)
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        finally:
+            for value in args.values():
+                for path in value if isinstance(value, list) else [value]:
+                    if isinstance(path, str) and os.path.basename(path).startswith("muapi_tmp_") and os.path.isfile(path):
+                        os.remove(path)
         self.report({"INFO"}, f"Submitted {model_cls.display_name} 3D model job")
         return {"FINISHED"}
-

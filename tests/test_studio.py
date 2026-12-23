@@ -1,0 +1,90 @@
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from core.archive import resolve_model_archive
+from core.media import model_lane, result_files, make_preview
+from core.runtime import Engine, Client
+from test_runtime import Service, wait_for
+
+
+class StudioTests(unittest.TestCase):
+    def test_model_zip_extracts_obj_and_sidecars_with_safe_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "model.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("asset/model.obj", "mtllib model.mtl\nv 0 0 0\n")
+                package.writestr("asset/model.mtl", "map_Kd textures/albedo.png\n")
+                package.writestr("asset/textures/albedo.png", b"texture")
+            model = Path(resolve_model_archive(archive))
+            self.assertEqual(model.name, "model.obj")
+            self.assertTrue((model.parent / "model.mtl").is_file())
+            self.assertEqual((model.parent / "textures" / "albedo.png").read_bytes(), b"texture")
+            self.assertEqual(resolve_model_archive(archive), str(model))
+
+    def test_model_zip_rejects_traversal_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "unsafe.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("../escape.obj", "v 0 0 0")
+            with self.assertRaisesRegex(ValueError, "unsafe path"):
+                resolve_model_archive(archive)
+            self.assertFalse((Path(directory).parent / "escape.obj").exists())
+
+    def test_workflow_classification_excludes_social_actions(self):
+        self.assertEqual(model_lane({"category": "Text to Image", "group_of": "image"}), "IMAGE")
+        self.assertEqual(model_lane({"category": "Text to Video", "group_of": "video"}), "VIDEO")
+        self.assertEqual(model_lane({"category": "Text to Audio", "group_of": "ai-tools"}), "AUDIO")
+        self.assertEqual(model_lane({"name": "mmaudio-v2-video-to-video", "category": "Video to Video", "group_of": "ai-tools"}), "AUDIO")
+        self.assertEqual(model_lane({"category": "Image to Image", "group_of": "ai-tools"}), "UTILITY")
+        self.assertEqual(model_lane({"name": "youtube-publish", "category": "other", "group_of": "utility"}), "")
+
+    def test_multiple_outputs_and_nested_urls_are_deduplicated(self):
+        result = {"input": {"image_url": "https://example.test/input.png"},
+                  "outputs": ["https://example.test/a.png", {"url": "https://example.test/b.png"}],
+                  "image": {"url": "https://example.test/a.png"},
+                  "urls": {"get": "https://example.test/result"}}
+        urls = result_files(result, "image", ["outputs"])
+        self.assertEqual([value for _, value in urls], ["https://example.test/a.png", "https://example.test/b.png"])
+
+    def test_non_media_links_are_not_downloaded(self):
+        self.assertEqual(result_files({"outputs": ["https://example.test/report.json"]}, "image"), [])
+
+    def test_missing_decoder_has_actionable_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "movie.mp4"
+            source.write_bytes(b"video")
+            with self.assertRaisesRegex(ValueError, "FFmpeg"):
+                make_preview(source, Path(directory) / "preview.png", str(Path(directory) / "absent.exe"))
+
+    def test_cloud_recovery_and_multiple_downloads_never_submit_generation(self):
+        service = Service()
+        with tempfile.TemporaryDirectory() as directory:
+            engine = Engine(Path(directory) / "jobs", poll_interval=0.01)
+            client = Client(service.url, "history-key")
+            try:
+                service.assets = {"/a.png": b"image-a", "/b.png": b"image-b"}
+                service.result_response = {"output": {"outputs": [service.url + "/a.png", service.url + "/b.png"]}}
+                item = {"request_id": "existing-cloud-request", "model": "flux-dev", "category": "Text to Image"}
+                record = engine.recover(item, client, directory, "image")
+                wait_for(lambda: not engine.running)
+                self.assertEqual(record["status"], "complete")
+                self.assertEqual(len(record["downloaded_files"]), 2)
+                self.assertEqual({Path(p).read_bytes() for p in record["downloaded_files"].values()}, {b"image-a", b"image-b"})
+                self.assertFalse(record["auto_import"])
+                again = engine.recover(item, client, directory, "image")
+                wait_for(lambda: not engine.running)
+                self.assertEqual(again["job_id"], record["job_id"])
+                self.assertEqual(service.posts, [])
+                other = engine.recover(item, Client(service.url, "other-account"), directory, "image")
+                wait_for(lambda: not engine.running)
+                self.assertNotEqual(other["job_id"], record["job_id"])
+            finally:
+                engine.close()
+                wait_for(lambda: not engine.running)
+                service.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

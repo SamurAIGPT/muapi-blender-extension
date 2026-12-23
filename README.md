@@ -1,6 +1,6 @@
 # MuAPI Official Blender Extension
 
-AI-powered 3D asset generation directly inside Blender using [MuAPI](https://muapi.ai).
+Generate and use MuAPI 3D, image, video, and audio assets directly inside Blender using [MuAPI](https://muapi.ai).
 
 ![MuAPI Blender Extension Interface](https://cdn.muapi.ai/assets/Screenshot_2026-07-10_100938.png)
 ![MuAPI Blender Extension Workflow](https://cdn.muapi.ai/assets/Screenshot_2026-07-10_101309.png)
@@ -18,9 +18,94 @@ AI-powered 3D asset generation directly inside Blender using [MuAPI](https://mua
 2. Install the extension in Blender (supports Blender 4.2 and up on Windows, macOS, and Linux).
 3. Set your **MuAPI API Key / Token** in the addon preferences (defaults to production URL `https://api.muapi.ai`).
 4. Press **`N`** in the **3D Viewport** to open the sidebar and click the **MuAPI** tab.
-5. Pick a model, write a prompt or select input images, and click **Generate 3D Model**.
+5. In **MuAPI Catalog**, click **Refresh Catalog**, choose a model, and click
+   **Load Parameters**. Set its inputs, click **Prepare Inputs & Estimate**, then
+   **Generate 3D Model** and confirm the displayed estimate.
 
-Jobs run asynchronously in the background. You can keep working in Blender while tasks process, and monitor progress in the **Active Jobs** sub-panel. Once finished, files are downloaded and imported automatically at your 3D cursor.
+### Dynamic models, parameters and prices
+
+The catalog uses your configured MuAPI server's `/api/v1/models?group_of=3d` and model-detail
+routes. It lists enabled 3D models, including compatible new models added to the
+server. Parameters come from each model's input schema: prompts, image references,
+quality, topology, PBR, polygon budgets and other supported scalar/list fields.
+Optional parameters can be omitted with their **Include** checkbox; an unchecked
+optional parameter is not sent as a false or empty value. Choices are searchable.
+
+**Prepare Inputs & Estimate** exports selected Blender images, uploads them to
+MuAPI, and requests `/api/v1/models/{name}/estimate-cost` with the final payload.
+It does not generate an asset. **Generate** uses those exact prepared inputs and
+the endpoint returned by the catalog. Estimates expire after five minutes and
+cannot be reused after submission. Changes to parameters, image contents, the
+selected account, or the blend file require a new estimate. The estimate is a
+preview; the server determines the final charge. Jobs retain both the estimate
+and actual cost when MuAPI returns it.
+
+**Refresh Balance** reads `/api/v1/account/balance`. The UI labels it as the last
+fetched balance; it is not a reservation or a guarantee that a future request can
+run. Catalog and schema caches are separated by server and API key. They remain
+available if catalog refresh fails. Balances and generation approvals are not
+restored from disk. **Refresh Parameters** fetches a new schema explicitly;
+loading cached parameters otherwise avoids discarding edits during background
+refreshes.
+
+Use **Existing Presets** for the original eight text/image/multiview workflows,
+including when discovery is unavailable. Existing saved scene properties remain
+supported. Preset generation retains its original direct-submit behavior.
+
+This phase supports flat schema fields, primitive lists and image references.
+Models with unsupported conditional or nested forms show an error instead of
+silently omitting required inputs. Output-format choices prefer standalone GLB
+when a model exposes a format selector. The importer supports standalone GLB,
+glTF, and OBJ files, plus ZIP results containing those model formats and their
+sidecars.
+
+Completed 3D ZIP results can also be imported directly. The extension extracts GLB, glTF, or OBJ packages with their sidecars into the job folder, rejects unsafe paths and links, and keeps the extracted files for inspection and retry.
+
+Jobs run asynchronously in the background. Monitor them in the **Active Jobs**
+sub-panel. Models are saved under your output directory in a separate folder per
+job. With **Auto-Import** enabled, a result imports at the cursor position captured
+when you submitted, provided the original scene is still active. Otherwise use
+**Import into Current Scene** on the saved job.
+
+Completed image, video, and audio jobs expose **Open / Play**, **Preview**, and
+direct import actions in Active Jobs. Image results also offer material, camera
+background, image plane, and timeline destinations. Each downloaded output has
+separate actions.
+
+### Recovery and saved jobs
+
+- Job records survive Blender restarts. Use **Recover / Retry Download** to resume
+  polling an existing request or download its result again. Recovery never submits
+  another generation and requires the original server and API key.
+- A submission whose response was lost is marked **unknown**. Find its request ID
+  in MuAPI account history and enter it in the recovery dialog. Do not generate
+  again merely because the first submission timed out.
+- **Stop Local Processing** stops this client's work. It does not cancel remote
+  generation or its charge. Disabling the extension stops workers after their
+  current bounded network operation and preserves their records.
+- Recovered jobs never auto-import. Use **Import into Current Scene** explicitly;
+  **Import Again** deliberately creates another copy and supports Blender Undo.
+- **Open Saved Files** opens that job's folder, including staged source images.
+  Standalone GLB and OBJ outputs are supported. Multi-file glTF packages require
+  manual handling. Download and import errors remain visible with recovery actions.
+- Loading a different blend file invalidates automatic scene application. A
+  previous interrupted import is retained for inspection instead of replayed.
+
+### MuAPI Studio: image, video, audio and utilities
+
+Open **MuAPI Studio** from the sidebar and select **Image**, **Video**, **Audio**, or **Utility**. Studio loads the enabled models and their live parameter schemas from the configured MuAPI server. Fill the model's required inputs, prepare any file or Blender image inputs, request an estimate, and confirm generation. The quote is tied to the prepared input and account just like the 3D catalog. Utilities expose supported image operations such as upscaling, background removal, and face swap when the server enables those models.
+
+Completed media is downloaded into the job folder. Each output has its own preview, open, and apply controls. Images can be opened in Blender, applied as a new material to the selected mesh, assigned to the active camera as a background, placed on a camera-facing plane, or used as an equirectangular World environment. Choose the World action only for panorama images. Video and audio can be inserted at the captured frame in the Video Sequencer; video sound is added when present. Multiple outputs remain available separately. Automatic import is available for the first output when enabled and the original scene remains active. Existing 3D submission and import workflows continue to use the same durable job records.
+
+For compatible catalog inputs, **Render Camera Still** renders the active camera at the current frame, and **Capture Viewport** saves the current 3D View as an image reference. **Render Animation** renders the scene frame range to MP4; **Playblast** makes a reduced-resolution camera animation preview. **Export Selected Mesh as GLB** exports selected mesh objects for models with a `mesh_url` input. These files are kept in the output folder's `inputs` directory and pass through the same snapshot, upload, estimate, and generation flow as manually selected files. Animation capture can take as long as a normal Blender animation render.
+
+When the 3D catalog exposes **Seed3D 3.0 Mesh to Texture**, the **Texture Selected Mesh** shortcut loads its live schema. Export the selected mesh as GLB, add a front photo and optional views, then request a quote. MuAPI returns a textured 3D model; the extension does not fabricate individual texture-map outputs.
+
+The Studio **Library** shows local outputs and authenticated MuAPI cloud history. Cloud history is account scoped and paginated. Recovering a cloud entry fetches the result for its existing request ID and downloads its files; it does not submit another generation. Local previews are created from downloaded files while offline. Image previews use Blender; video frame and audio waveform previews require an `ffmpeg` executable. Set its path in Preferences when it is not available on `PATH`.
+
+In Saved Results, **Use in [lane]** loads a compatible image, video, audio, or GLB result into the currently loaded model input for the selected lane. Select the target lane and load its model first; the action then switches to Create with the file or image assigned, ready for input preparation and a fresh estimate.
+
+Saved Results can also be organized into named folders with comma-separated tags. Folder and tag filters narrow the local library, and this metadata is stored with the durable job record.
 
 ---
 
@@ -63,6 +148,7 @@ In `Edit → Preferences → Get Extensions → MuAPI — AI Studio`:
 - **API Key** — Your secure MuAPI token (required).
 - **Server URL** — Server address (defaults to production `https://api.muapi.ai`).
 - **Output Directory** — Location where downloaded GLB files are saved.
+- **FFmpeg** — Optional executable path used to create local video frame and audio waveform previews.
 - **Auto-Import** — Toggle auto-importing completed assets into the active scene.
 
 ---
@@ -76,17 +162,16 @@ In `Edit → Preferences → Get Extensions → MuAPI — AI Studio`:
 
 ## 📥 Installation
 
-Open your **Command Prompt** (not PowerShell) and package the extension folder:
+From the extension source directory, build the installable ZIP:
 
-```cmd
-# Navigate to your workspace containing the folder
-tar -a -c -f muapi_blender_extension.zip muapi_blender_extension
+```sh
+python scripts/package.py
 ```
 
 Then, inside Blender:
 1. Go to **Edit → Preferences... → Get Extensions**.
 2. Click the arrow/menu icon in the top-right and choose **Install from Disk...**
-3. Select `muapi_blender_extension.zip`.
+3. Select the generated `dist/muapi-ai-<version>.zip`.
 4. Enable the addon, allow **Online Access** in the top prompt, and enter your API Key.
 
 ---
@@ -107,10 +192,30 @@ models/               Request schema templates
   utility_models.py   Upscale, BG Remover, Face Swap schemas (hidden)
 __init__.py           Addon class registration and timer setups
 app.py                Side panel layout drawing for View3D & VSE
-job_queue.py          Async worker thread and status polling loops
+job_queue.py          Blender event pump, scene guards and recovery operators
+core/runtime.py       HTTP client, durable jobs, workers and atomic transfers
+core/catalog.py       Model schemas, validation, price preparation and cache
+catalog_ui.py         Native forms, balance, estimates and generation confirmation
 preferences.py        Addon options (API key, server path, outputs)
-utils.py              S3 uploads and urllib requests engine
+utils.py              Legacy media helpers and Blender compatibility utilities
 ```
+
+### Development checks
+
+`python -m unittest discover -s tests -v` exercises submission, uploads, polling,
+downloads, restart recovery and failure paths against a local HTTP fixture using
+the muapiapp response shapes. `tests/blender_smoke.py` runs actual Blender property
+registration, the eight 3D operator branches, PNG upload preparation, GLB import,
+scene guards and lifecycle checks in an isolated Blender Python process. It uses
+temporary job storage and a local HTTP fixture; it does not spend API credits.
+Catalog checks also cover typed parameters, exact-payload estimates, account and
+image-change invalidation, server-added models, cache fallback and saved form
+restoration. These checks do not certify live provider behavior or every declared
+Blender/OS version.
+
+`python scripts/check_live_catalog.py` checks public live catalog/schema/estimate
+responses without submitting a generation or using an account key. Its default
+server is `https://api.muapi.ai`; use `--server` to check another deployment.
 
 ---
 
