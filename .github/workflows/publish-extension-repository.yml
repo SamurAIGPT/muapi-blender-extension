@@ -1,0 +1,42 @@
+name: Publish Blender extension repository
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python scripts/check_release_version.py "$RELEASE_TAG"
+      - name: Set up Blender
+        uses: bradyajohnston/setup-blender@v5
+        with:
+          version: "4.2"
+      - name: Build static repository
+        run: python scripts/build_extension_repo.py
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload Pages content
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/repository/
+      - name: Deploy repository feed
+        id: deployment
+        uses: actions/deploy-pages@v4

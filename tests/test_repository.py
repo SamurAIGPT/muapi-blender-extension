@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -13,6 +14,15 @@ SPEC.loader.exec_module(BUILDER)
 
 
 class RepositoryBuildTests(unittest.TestCase):
+    def test_release_tag_must_match_manifest(self):
+        release_script = SCRIPT.with_name("check_release_version.py")
+        spec = importlib.util.spec_from_file_location("muapi_release_version_test", release_script)
+        version_check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(version_check)
+        version = tomllib.loads((version_check.ROOT / "blender_manifest.toml").read_text(encoding="utf-8"))["version"]
+        self.assertTrue(version_check.matches("v" + version))
+        self.assertFalse(version_check.matches("v9.9.9"))
+
     def test_copies_package_and_asks_blender_to_generate_index(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

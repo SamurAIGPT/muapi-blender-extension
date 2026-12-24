@@ -59,7 +59,7 @@ Run it with `blender -b project.blend --python scripts/muapi_command.py -- --com
 
 ### Static extension repository
 
-To prepare a folder suitable for static hosting, run `python scripts/build_extension_repo.py` after installing Blender 4.2 or newer on `PATH`. It places the install ZIP, Blender-generated `index.json`, and browseable `index.html` in `dist/repository/`. Host that folder without changing relative paths, then add its `index.json` URL in Blender's extension repositories. The CI workflow also publishes the folder as a downloadable artifact after the compatibility matrix passes.
+To prepare a folder suitable for static hosting, run `python scripts/build_extension_repo.py` after installing Blender 4.2 or newer on `PATH`. It places the install ZIP, Blender-generated `index.json`, and browseable `index.html` in `dist/repository/`. Host that folder without changing relative paths, then add its `index.json` URL in Blender's extension repositories. The CI workflow also publishes the folder as a downloadable artifact after the compatibility matrix passes. A separate workflow deploys the feed to GitHub Pages when a release matching `blender_manifest.toml` is published, or when manually dispatched. Enable **Settings → Pages → Build and deployment → GitHub Actions** once in the repository before the first deployment; the project URL will be `https://samuraigpt.github.io/muapi-blender-extension/`.
 
 ### Dynamic models, parameters and prices
 

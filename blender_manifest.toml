@@ -37,6 +37,7 @@ paths_exclude_pattern = [
     "scripts/package.py",
     "scripts/check_live_catalog.py",
     "scripts/build_extension_repo.py",
+    "scripts/check_release_version.py",
     "tests/",
     "*.md",
 ]
