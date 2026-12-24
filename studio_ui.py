@@ -329,7 +329,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                 from .core.film import resolve_recipe
                 recipe = json.loads(Path(bpy.path.abspath(self.recipe_file)).read_text(encoding="utf-8"))
                 review_title, videos = resolve_recipe(recipe, owner.engine.records, owner.studio.scope)
-                videos = [(index, shot["path"], shot["trim_start"], shot["trim_end"])
+                videos = [(index, shot["path"], shot["trim_start"], shot["trim_end"], shot["transition_in"])
                           for index, shot in enumerate(videos)]
             except Exception as error:
                 self.report({"ERROR"}, f"Invalid film recipe: {error}")
@@ -342,7 +342,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                     continue
                 for filename in record.get("downloaded_files", {}).values():
                     if file_kind(filename) == "video" and Path(filename).is_file():
-                        videos.append((record.get("created", 0), filename, 0, 0))
+                        videos.append((record.get("created", 0), filename, 0, 0, None))
             videos.sort(key=lambda item: (item[0], item[1]))
         if not videos:
             self.report({"ERROR"}, "No completed video results match this folder")
@@ -368,6 +368,9 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
         used = {strip.channel for strip in strips}
         created = []
         frame = scene.frame_current
+        previous_movie = None
+        previous_sound = None
+        previous_transition_frames = 0
         def free_channel():
             for channel in range(1, 128):
                 if channel not in used:
@@ -375,19 +378,26 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                     return channel
             raise ValueError("No free Video Sequencer channel")
         try:
-            for number, (_, filename, trim_start, trim_end) in enumerate(videos, 1):
+            for number, (_, filename, trim_start, trim_end, transition) in enumerate(videos, 1):
                 name = f"MuAPI Film Shot {number:02d}"
-                movie = strips.new_movie(name=name, filepath=filename, channel=free_channel(), frame_start=frame)
+                transition_frames = transition["frames"] if transition else 0
+                if transition_frames and previous_movie is None:
+                    raise ValueError("A transition needs a preceding video shot")
+                shot_start = frame - transition_frames
+                movie = strips.new_movie(name=name, filepath=filename, channel=free_channel(), frame_start=shot_start)
                 created.append(movie)
                 movie.frame_offset_start = trim_start
                 movie.frame_offset_end = trim_end
-                if movie.frame_final_duration <= 0:
-                    raise ValueError(f"Shot {number} trims remove the entire video")
+                if movie.frame_final_duration <= transition_frames:
+                    raise ValueError(f"Shot {number} is too short for its trims and incoming transition")
+                if transition_frames and previous_movie.frame_final_duration <= transition_frames + previous_transition_frames:
+                    raise ValueError(f"Shot {number - 1} is too short for its incoming and outgoing transitions")
                 if not _fit_movie_strip_to_target(scene, movie, None, None):
                     _schedule_fit_retry(scene, movie, None, None)
+                sound = None
                 try:
                     sound = strips.new_sound(name=name + " audio", filepath=filename,
-                                             channel=free_channel(), frame_start=frame)
+                                             channel=free_channel(), frame_start=shot_start)
                     created.append(sound)
                     sound.frame_offset_start = trim_start
                     sound.frame_offset_end = trim_end
@@ -398,6 +408,23 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                         sound.frame_final_end = movie.frame_final_end
                 except RuntimeError:
                     pass
+                if transition_frames:
+                    effect = strips.new_effect(name=f"MuAPI Crossfade {number - 1:02d}-{number:02d}",
+                        type=transition["type"], channel=free_channel(),
+                        frame_start=shot_start, frame_end=frame,
+                        seq1=previous_movie, seq2=movie)
+                    created.append(effect)
+                    if sound is not None and previous_sound is not None:
+                        previous_sound.volume = 1.0
+                        previous_sound.keyframe_insert(data_path="volume", frame=shot_start)
+                        previous_sound.volume = 0.0
+                        previous_sound.keyframe_insert(data_path="volume", frame=frame - 1)
+                        sound.volume = 0.0
+                        sound.keyframe_insert(data_path="volume", frame=shot_start)
+                        sound.volume = 1.0
+                        sound.keyframe_insert(data_path="volume", frame=frame - 1)
+                previous_movie, previous_sound = movie, sound
+                previous_transition_frames = transition_frames
                 frame = movie.frame_final_end
             scene.frame_end = max(scene.frame_end, frame - 1)
             scene.render.use_sequencer = True

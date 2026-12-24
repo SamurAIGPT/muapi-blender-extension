@@ -179,12 +179,13 @@ For a chosen shot order or a separate review scene, select a JSON file in **Film
   "title": "Product Review",
   "shots": [
     {"request_id": "muapi-request-id-one", "file_index": 0},
-    {"request_id": "muapi-request-id-two", "file_index": 0, "trim_start": 12, "trim_end": 8}
+    {"request_id": "muapi-request-id-two", "file_index": 0, "trim_start": 12, "trim_end": 8,
+     "transition_in": {"type": "GAMMA_CROSS", "frames": 12}}
   ]
 }
 ```
 
-Recipes can reference only completed video results belonging to the active MuAPI account. Optional `trim_start` and `trim_end` values cut that many frames from each end of a shot; the linked audio receives the same trims. The VSE assembly and MP4 export use those saved files and do not submit additional generations.
+Recipes can reference only completed video results belonging to the active MuAPI account. Optional `trim_start` and `trim_end` values cut that many frames from each end of a shot; the linked audio receives the same trims. `transition_in` supports Blender's `CROSS` and `GAMMA_CROSS` effect strips between adjacent shots, with matching audio volume fades over the same frame range. Transition lengths must fit inside both neighboring clips. The VSE assembly and MP4 export use those saved files and do not submit additional generations.
 
 The **Build Blockout from JSON** action creates editable box, sphere, cylinder, cone, and plane proxies in a named collection. Enable **Replace Existing Blockout** to rebuild the collection from the selected recipe. This is a deterministic layout tool; it does not claim to parse natural-language descriptions or call a MuAPI scene-generation model.
 

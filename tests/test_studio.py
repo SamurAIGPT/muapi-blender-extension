@@ -51,12 +51,17 @@ class StudioTests(unittest.TestCase):
                       "kind": "video", "downloaded_files": {"out": str(second)}},
             }
             title, shots = resolve_recipe({"title": "Product Reel", "shots": [
-                {"job_id": "b", "trim_start": 12, "trim_end": 8}, {"request_id": "ra"}]}, records, "account")
+                {"job_id": "b", "trim_start": 12, "trim_end": 8},
+                {"request_id": "ra", "transition_in": {"type": "GAMMA_CROSS", "frames": 12}}]}, records, "account")
             self.assertEqual(title, "Product Reel")
-            self.assertEqual(shots, [{"path": str(second), "trim_start": 12, "trim_end": 8},
-                                     {"path": str(first), "trim_start": 0, "trim_end": 0}])
+            self.assertEqual(shots, [{"path": str(second), "trim_start": 12, "trim_end": 8, "transition_in": None},
+                                     {"path": str(first), "trim_start": 0, "trim_end": 0,
+                                      "transition_in": {"type": "GAMMA_CROSS", "frames": 12}}])
             with self.assertRaisesRegex(ValueError, "invalid trim_start"):
                 resolve_recipe({"shots": [{"job_id": "a", "trim_start": -1}]}, records, "account")
+            with self.assertRaisesRegex(ValueError, "CROSS or GAMMA_CROSS"):
+                resolve_recipe({"shots": [{"job_id": "a"},
+                    {"job_id": "b", "transition_in": {"type": "WIPE", "frames": 8}}]}, records, "account")
             with self.assertRaisesRegex(ValueError, "active account"):
                 resolve_recipe({"shots": [{"job_id": "a"}]}, records, "different")
 

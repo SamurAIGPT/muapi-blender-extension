@@ -36,6 +36,16 @@ def resolve_recipe(recipe, records, scope):
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
                 raise ValueError(f"Shot {position} has an invalid {name}; use a frame count from 0 to 100000")
             trims[name] = value
-        result.append({"path": str(path), **trims})
+        transition = shot.get("transition_in")
+        if transition is not None:
+            if position == 1:
+                raise ValueError("Shot 1 cannot have a transition_in because it has no preceding shot")
+            if not isinstance(transition, dict) or transition.get("type") not in {"CROSS", "GAMMA_CROSS"}:
+                raise ValueError(f"Shot {position} transition_in type must be CROSS or GAMMA_CROSS")
+            length = transition.get("frames")
+            if isinstance(length, bool) or not isinstance(length, int) or not 1 <= length <= 10000:
+                raise ValueError(f"Shot {position} transition_in frames must be from 1 to 10000")
+            transition = {"type": transition["type"], "frames": length}
+        result.append({"path": str(path), **trims, "transition_in": transition})
     title = str(recipe.get("title") or "MuAPI Film Review")[:80]
     return title, result
