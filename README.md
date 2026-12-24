@@ -128,6 +128,8 @@ For a chosen shot order or a separate review scene, select a JSON file in **Film
 
 Recipes can reference only completed video results belonging to the active MuAPI account. The VSE assembly and MP4 export use those saved files and do not submit additional generations.
 
+The **Build Blockout from JSON** action creates editable box, sphere, cylinder, cone, and plane proxies in a named collection. Enable **Replace Existing Blockout** to rebuild the collection from the selected recipe. This is a deterministic layout tool; it does not claim to parse natural-language descriptions or call a MuAPI scene-generation model.
+
 ---
 
 ## 📦 3D Generation Workflows

@@ -1,6 +1,7 @@
 """MuAPI Studio library, native media application and cloud request recovery."""
 from pathlib import Path
 from urllib.parse import quote
+import uuid
 
 import bpy
 import bpy.utils.previews
@@ -20,6 +21,8 @@ class MUAPI_LibraryState(bpy.types.PropertyGroup):
         ("UTILITY", "Utility", ""), ("MODEL_3D", "3D", "")], default="IMAGE")
     film_recipe: bpy.props.StringProperty(name="Film Recipe JSON", subtype="FILE_PATH")
     film_review_scene: bpy.props.BoolProperty(name="Create Review Scene", default=False)
+    blockout_recipe: bpy.props.StringProperty(name="Blockout JSON", subtype="FILE_PATH")
+    blockout_rebuild: bpy.props.BoolProperty(name="Replace Existing Blockout", default=False)
 
 
 class StudioController:
@@ -456,6 +459,78 @@ class MUAPI_OT_ExportFilm(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MUAPI_OT_BuildBlockout(bpy.types.Operator):
+    """Build an editable collection of primitive geometry from a JSON layout."""
+    bl_idname = "muapi.build_blockout"
+    bl_label = "Build Blockout from JSON"
+    bl_options = {"REGISTER", "UNDO"}
+    recipe_file: bpy.props.StringProperty(subtype="FILE_PATH")
+    replace_existing: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        import json
+        import math
+        from .core.blockout import validate_blockout
+        try:
+            source = Path(bpy.path.abspath(self.recipe_file))
+            recipe = validate_blockout(json.loads(source.read_text(encoding="utf-8")))
+        except Exception as error:
+            self.report({"ERROR"}, f"Invalid blockout recipe: {error}")
+            return {"CANCELLED"}
+        scene = context.scene
+        base_name = recipe["title"][:63]
+        previous = bpy.data.collections.get(base_name)
+        if previous and not self.replace_existing:
+            base_name = base_name + " " + uuid.uuid4().hex[:6]
+            previous = None
+        collection = bpy.data.collections.new(base_name + " (building)")
+        scene.collection.children.link(collection)
+        created = []
+        adders = {"box": (bpy.ops.mesh.primitive_cube_add, {"size": 1}),
+                  "sphere": (bpy.ops.mesh.primitive_uv_sphere_add, {"radius": 0.5, "segments": 16, "ring_count": 8}),
+                  "cylinder": (bpy.ops.mesh.primitive_cylinder_add, {"vertices": 16, "radius": 0.5, "depth": 1}),
+                  "cone": (bpy.ops.mesh.primitive_cone_add, {"vertices": 16, "radius1": 0.5, "radius2": 0, "depth": 1}),
+                  "plane": (bpy.ops.mesh.primitive_plane_add, {"size": 1})}
+        try:
+            for spec in recipe["objects"]:
+                operator, options = adders[spec["type"]]
+                result = operator(location=spec["location"], **options)
+                if "FINISHED" not in result:
+                    raise RuntimeError(f"Blender could not create {spec['name']}")
+                obj = context.object
+                created.append(obj)
+                obj.name = spec["name"]
+                obj.dimensions = [spec["size"][0], spec["size"][1], 0] if spec["type"] == "plane" else spec["size"]
+                obj.rotation_euler = [math.radians(value) for value in spec["rotation"]]
+                context.view_layer.update()
+                for linked_collection in list(obj.users_collection):
+                    linked_collection.objects.unlink(obj)
+                collection.objects.link(obj)
+                material = bpy.data.materials.new(spec["name"] + " Blockout Material")
+                material.diffuse_color = spec["color"]
+                material.use_nodes = True
+                shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+                shader.inputs["Base Color"].default_value = spec["color"]
+                obj.data.materials.append(material)
+            if previous:
+                old_objects = list(previous.objects)
+                bpy.data.collections.remove(previous, do_unlink=True)
+                for obj in old_objects:
+                    if obj.name in bpy.data.objects and not obj.users_collection:
+                        bpy.data.objects.remove(obj, do_unlink=True)
+            collection.name = recipe["title"]
+        except Exception as error:
+            for obj in created:
+                if obj.name in bpy.data.objects:
+                    bpy.data.objects.remove(obj, do_unlink=True)
+            if collection.name in bpy.data.collections:
+                bpy.data.collections.remove(collection, do_unlink=True)
+            self.report({"ERROR"}, f"Could not build blockout: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Built {len(created)} editable blockout object(s) in {collection.name}")
+        return {"FINISHED"}
+
+
 class MUAPI_OT_ImportMedia(bpy.types.Operator):
     bl_idname = "muapi.import_media"
     bl_label = "Import Media"
@@ -634,6 +709,11 @@ def draw_library(layout, context):
     state = context.scene.muapi_library
     layout.prop(state, "source", expand=True)
     layout.prop(state, "search", text="", icon="VIEWZOOM")
+    layout.prop(state, "blockout_recipe")
+    layout.prop(state, "blockout_rebuild")
+    build = layout.operator("muapi.build_blockout", icon="MESH_CUBE")
+    build.recipe_file = bpy.path.abspath(state.blockout_recipe) if state.blockout_recipe else ""
+    build.replace_existing = state.blockout_rebuild
     search = state.search.lower()
     if state.source == "CLOUD":
         row = layout.row()
@@ -754,5 +834,5 @@ class MUAPI_PT_VSELibrary(MUAPI_PT_Library):
 
 CLASSES = (MUAPI_LibraryState, MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
            MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_AssembleFilm,
-           MUAPI_OT_ExportFilm, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
+           MUAPI_OT_ExportFilm, MUAPI_OT_BuildBlockout, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
            MUAPI_PT_Library, MUAPI_PT_VSELibrary)

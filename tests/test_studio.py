@@ -4,6 +4,7 @@ import zipfile
 from pathlib import Path
 
 from core.archive import resolve_model_archive
+from core.blockout import validate_blockout
 from core.film import resolve_recipe
 from core.prompts import expand_prompt, randomize_prompt
 from core.media import model_lane, result_files, make_preview
@@ -12,6 +13,16 @@ from test_runtime import Service, wait_for
 
 
 class StudioTests(unittest.TestCase):
+    def test_blockout_recipe_validates_editable_primitives(self):
+        value = validate_blockout({"title": "Room", "objects": [
+            {"name": "Table", "type": "box", "location": [0, 0, 1], "size": [2, 1, 0.2]},
+            {"name": "Lamp", "type": "sphere"}]})
+        self.assertEqual(value["title"], "Room")
+        self.assertEqual(value["objects"][0]["size"], [2.0, 1.0, 0.2])
+        self.assertEqual(value["objects"][1]["color"], [0.35, 0.55, 0.8, 1.0])
+        with self.assertRaisesRegex(ValueError, "unsupported primitive"):
+            validate_blockout({"objects": [{"type": "arbitrary", "name": "x"}]})
+
     def test_prompt_builder_composes_details_and_randomization_is_reproducible(self):
         built = expand_prompt("A chair", style="modern", lighting="soft daylight", composition="centered",
                               camera="three-quarter", materials="oak")

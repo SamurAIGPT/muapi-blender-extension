@@ -241,6 +241,18 @@ def studio_checks(addon, service):
     assert bpy.ops.muapi.export_film() == {"FINISHED"}
     bpy.context.window.scene = scene
     print("PASS JSON recipe order, separate review scene and MP4 export")
+    blockout_path = folder / "blockout.json"
+    blockout_path.write_text(json.dumps({"title": "Room Blockout", "objects": [
+        {"name": "Floor", "type": "box", "location": [0, 0, -0.1], "size": [8, 8, 0.2]},
+        {"name": "Table", "type": "box", "location": [0, 0, 1], "size": [2, 1, 0.2]},
+        {"name": "Lamp", "type": "sphere", "location": [0, 0, 2], "size": [0.3, 0.3, 0.3]}]}), encoding="utf-8")
+    assert bpy.ops.muapi.build_blockout(recipe_file=str(blockout_path)) == {"FINISHED"}
+    blockout = bpy.data.collections.get("Room Blockout")
+    assert blockout and len(blockout.objects) == 3
+    assert bpy.ops.muapi.build_blockout(recipe_file=str(blockout_path), replace_existing=True) == {"FINISHED"}
+    blockout = bpy.data.collections.get("Room Blockout")
+    assert blockout and len(blockout.objects) == 3
+    print("PASS JSON blockout builds and replaces editable geometry")
     audio = generate("AUDIO", "studio-audio", {"audio": {"url": service.url + "/sound.wav"}})
     assert bpy.ops.muapi.import_media(job_id=audio["job_id"], frame=45) == {"FINISHED"}
     assert any(s.type == "SOUND" and s.frame_start == 45 for s in strips)
