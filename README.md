@@ -41,6 +41,10 @@ blender -b project.blend --python scripts/muapi_command.py -- --command generate
 
 The CLI requires the extension to be enabled in that Blender profile and reads the saved active Studio lane, loaded model, and inputs. `generate` makes a fresh server estimate and stops if the quoted cost exceeds `--max-cost`; `--confirm APPROVE` is also required. Output is one JSON result line for scripts and agents.
 
+### Static extension repository
+
+To prepare a folder suitable for static hosting, run `python scripts/build_extension_repo.py` after installing Blender 4.2 or newer on `PATH`. It places the install ZIP, Blender-generated `index.json`, and browseable `index.html` in `dist/repository/`. Host that folder without changing relative paths, then add its `index.json` URL in Blender's extension repositories. The CI workflow also publishes the folder as a downloadable artifact after the compatibility matrix passes.
+
 ### Dynamic models, parameters and prices
 
 The catalog uses your configured MuAPI server's `/api/v1/models?group_of=3d` and model-detail

@@ -32,3 +32,22 @@ jobs:
         run: blender --command extension validate dist/muapi-ai-0.1.0.zip
       - name: Validate and run native smoke tests
         run: blender --background --python tests/blender_smoke.py -- dist/muapi-ai-0.1.0.zip
+
+  static-repository:
+    name: Build static extension repository
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Blender
+        uses: bradyajohnston/setup-blender@v5
+        with:
+          version: "4.2"
+      - name: Build repository index and package
+        run: python scripts/build_extension_repo.py
+      - name: Publish repository folder as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muapi-blender-extension-repository
+          path: dist/repository/
+          if-no-files-found: error

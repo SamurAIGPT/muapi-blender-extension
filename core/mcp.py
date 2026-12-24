@@ -29,8 +29,11 @@ class LocalMCPServer:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(data)
+                self.wfile.flush()
+                self.close_connection = True
 
             def do_POST(self):
                 if self.path != "/mcp":

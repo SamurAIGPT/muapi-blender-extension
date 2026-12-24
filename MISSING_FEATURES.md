@@ -36,5 +36,5 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **Headless CLI Entry Point**: Implemented in `scripts/muapi_command.py` for scene/job/model inspection, estimates, and approved generation with a required USD spending cap. It requires an enabled extension and saved Studio form in the selected Blender profile.
 
 ## 6. Distribution, CI & Compatibility Tooling
-- **Remote Extension Repository (`index.json`)**: No hosted repository feed for native Blender auto-updates; distribution is manual via `scripts/package.py` (`dist/muapi-ai-<version>.zip`).
+- **Remote Extension Repository (`index.json`)**: `scripts/build_extension_repo.py` now creates a Blender-generated static feed and the CI workflow publishes it as an artifact. A stable public hosting URL still needs to be configured; Blender auto-updates are not live yet.
 - **CI & Cross-Platform Native Matrix**: `.github/workflows/ci.yml` runs unit tests and packaged native Blender smoke checks on Windows, macOS, and Linux with Blender 4.2, 4.5, and 5.2. The first hosted CI results are pending.

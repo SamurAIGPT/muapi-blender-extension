@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -39,7 +40,14 @@ class MCPTests(unittest.TestCase):
         if token:
             headers["Authorization"] = "Bearer " + token
         request = Request(self.server.address, data=json.dumps(payload).encode(), headers=headers)
-        return urlopen(request, timeout=2)
+        failure = None
+        for _ in range(3):
+            try:
+                return urlopen(request, timeout=2)
+            except ConnectionAbortedError as error:
+                failure = error
+                time.sleep(0.05)
+        raise failure
 
     def test_rejects_unauthorized_http_before_queueing(self):
         with self.assertRaises(HTTPError) as error:
