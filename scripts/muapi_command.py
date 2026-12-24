@@ -126,18 +126,23 @@ def run(args):
             "estimate": record.get("estimate"), "actual_cost": record.get("actual_cost")}
 
 
-def execute_recipe(addon, manager, recipe_path, approved_cap, timeout):
+def execute_recipe(addon, manager, recipe_path, approved_cap, timeout, *, client=None,
+                   output_dir=None, progress=None):
     recipe_module = importlib.import_module(addon.__package__ + ".core.recipes")
     catalog_module = importlib.import_module(addon.__package__ + ".core.catalog")
     media_module = importlib.import_module(addon.__package__ + ".core.media")
-    prefs_module = importlib.import_module(addon.__package__ + ".preferences")
     recipe_path = Path(recipe_path).expanduser().resolve()
     recipe = recipe_module.validate_recipe(json.loads(recipe_path.read_text(encoding="utf-8")))
     cap = min(Decimal(str(approved_cap)), Decimal(str(recipe["max_cost_usd"])))
     outputs, completed = {}, []
     spent = Decimal("0")
-    client = manager.connection()
+    client = client or manager.connection()
+    if output_dir is None:
+        prefs_module = importlib.import_module(addon.__package__ + ".preferences")
+        output_dir = prefs_module.get_output_dir()
     for step in recipe["steps"]:
+        if progress:
+            progress(f"Quoting step {step['id']} ({step['model']})")
         model = client.request("models/" + quote(step["model"], safe=""))
         if model.get("name") != step["model"] or not model.get("is_enabled", True) or model.get("is_coming_soon"):
             raise ValueError(f"Recipe model is not available: {step['model']}")
@@ -159,8 +164,10 @@ def execute_recipe(addon, manager, recipe_path, approved_cap, timeout):
         stage_cost = Decimal(estimate["cost"])
         if spent + stage_cost > cap:
             raise ValueError(f"Recipe paused before {step['id']}: cumulative estimate ${spent + stage_cost} exceeds approved quote ceiling ${cap} USD")
+        if progress:
+            progress(f"Running step {step['id']} at estimated ${stage_cost} USD")
         record = manager.engine.submit(estimate["endpoint"], estimate["payload"], client,
-                                       prefs_module.get_output_dir(), estimate["output_keys"],
+                                       output_dir, estimate["output_keys"],
                                        label=step["model"], kind=estimate["kind"], auto_import=False,
                                        estimate={"amount_usd": estimate["cost"], "quoted_at": estimate["quoted_at"]})
         record = wait_for_job(manager, record["job_id"], timeout)
@@ -169,6 +176,8 @@ def execute_recipe(addon, manager, recipe_path, approved_cap, timeout):
         completed.append({"id": step["id"], "model": step["model"], "job_id": record["job_id"],
                           "request_id": record.get("request_id"), "files": outputs[step["id"]],
                           "estimated_cost_usd": str(stage_cost)})
+    if progress:
+        progress("Workflow complete")
     return {"status": "complete", "name": recipe["name"], "estimated_total_usd": str(spent),
             "approved_quote_ceiling_usd": str(cap), "steps": completed}
 

@@ -54,6 +54,9 @@ class JobManager:
         self.callbacks = {}
         self.mcp = None
         self._mcp_settings = None
+        self.workflow_future = None
+        self.workflow_status = ""
+        self.workflow_result = None
         from .catalog_ui import CatalogController
         self.catalog = CatalogController(self, bpy.utils.extension_path_user(__package__, path="catalog", create=True))
         self.catalog.sync()
@@ -157,6 +160,14 @@ class JobManager:
             for _ in range(16):
                 if not self.mcp.dispatch_one():
                     break
+        future = self.workflow_future
+        if future and future.done():
+            try:
+                self.workflow_result = future.result()
+                self.workflow_status = "Workflow complete"
+            except Exception as error:
+                self.workflow_status = f"Workflow stopped: {error}"
+            self.workflow_future = None
         if not bpy.app.online_access:
             for key in list(self.engine.running):
                 self.cancel(key)

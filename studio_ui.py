@@ -1,5 +1,9 @@
 """MuAPI Studio library, native media application and cloud request recovery."""
 from pathlib import Path
+import importlib.util
+import json
+import threading
+from concurrent.futures import Future
 from urllib.parse import quote
 import uuid
 
@@ -807,12 +811,108 @@ class MUAPI_OT_Studio(bpy.types.Operator):
     def draw(self, context):
         state = context.scene.muapi_library
         self.layout.prop(state, "page", expand=True)
+        draw_workflow_runner(self.layout)
         if state.page == "LIBRARY":
             draw_library(self.layout, context)
         else:
             self.layout.prop(context.scene.muapi_props, "active_tab", expand=True)
             from .catalog_ui import draw_catalog
             draw_catalog(self.layout, context)
+
+
+class MUAPI_OT_RunWorkflowRecipe(bpy.types.Operator):
+    bl_idname = "muapi.run_workflow_recipe"
+    bl_label = "Run Workflow Recipe"
+    bl_description = "Estimate and run a sequential JSON workflow through MuAPI"
+
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+    max_cost: bpy.props.FloatProperty(name="Quote Ceiling (USD)", min=0, precision=4)
+    approved: bpy.props.BoolProperty(name="Approve each stage up to the quote ceiling", default=False)
+    confirm_dialog: bpy.props.BoolProperty(default=False, options={"HIDDEN"})
+    recipe_name: bpy.props.StringProperty(default="", options={"HIDDEN"})
+    recipe_steps: bpy.props.IntProperty(default=0, options={"HIDDEN"})
+    recipe_budget: bpy.props.FloatProperty(default=0, options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def draw(self, context):
+        self.layout.label(text=self.recipe_name, icon="PLAY")
+        self.layout.label(text=f"{self.recipe_steps} generation step(s), recipe ceiling ${self.recipe_budget:.4f} USD")
+        self.layout.prop(self, "max_cost")
+        self.layout.prop(self, "approved")
+        self.layout.label(text="MuAPI's final charge can differ from estimates.", icon="INFO")
+
+    def execute(self, context):
+        try:
+            from .core.recipes import validate_recipe
+            path = Path(bpy.path.abspath(self.filepath)).expanduser().resolve()
+            recipe = validate_recipe(json.loads(path.read_text(encoding="utf-8")))
+            if not self.confirm_dialog:
+                self.confirm_dialog = True
+                self.filepath = str(path)
+                self.recipe_name = recipe["name"]
+                self.recipe_steps = len(recipe["steps"])
+                self.recipe_budget = recipe["max_cost_usd"]
+                self.max_cost = recipe["max_cost_usd"]
+                return context.window_manager.invoke_props_dialog(self, width=480)
+            if not self.approved:
+                raise ValueError("Check the approval box to run this recipe")
+            if self.max_cost <= 0:
+                raise ValueError("Set a positive quote ceiling")
+            from .job_queue import JobManager
+            from .preferences import get_output_dir
+            manager = JobManager.get()
+            if manager.workflow_future:
+                raise ValueError("A workflow recipe is already running")
+            client = manager.connection()
+            output_dir = get_output_dir()
+            addon = importlib.import_module(__package__)
+            max_cost = float(self.max_cost)
+            script_path = Path(__file__).resolve().parent / "scripts" / "muapi_command.py"
+            spec = importlib.util.spec_from_file_location("muapi_command_workflow", script_path)
+            command = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(command)
+            future = Future()
+            manager.workflow_future = future
+            manager.workflow_result = None
+            manager.workflow_status = "Starting workflow recipe"
+
+            def progress(message):
+                manager.workflow_status = message
+
+            def worker():
+                try:
+                    value = command.execute_recipe(addon, manager, path, max_cost,
+                                                   900, client=client, output_dir=output_dir,
+                                                   progress=progress)
+                    future.set_result(value)
+                except Exception as error:
+                    future.set_exception(error)
+
+            threading.Thread(target=worker, name="muapi-workflow-recipe", daemon=True).start()
+            self.report({"INFO"}, "Workflow recipe started. Follow its progress in Studio.")
+            return {"FINISHED"}
+        except Exception as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+
+
+def draw_workflow_runner(layout):
+    from .job_queue import JobManager
+    manager = JobManager._instance
+    box = layout.box()
+    row = box.row(align=True)
+    row.label(text="JSON Workflows", icon="NODETREE")
+    row.operator("muapi.run_workflow_recipe", text="Choose & Run", icon="FILEBROWSER")
+    if manager and manager.workflow_status:
+        box.label(text=manager.workflow_status)
+    if manager and manager.workflow_result:
+        box.label(text=f"Estimated total: ${manager.workflow_result['estimated_total_usd']} USD")
+        for step in manager.workflow_result["steps"]:
+            box.label(text=f"{step['id']}: {len(step['files'])} downloaded file(s)", icon="CHECKMARK")
 
 
 class MUAPI_PT_Library(bpy.types.Panel):
@@ -834,5 +934,5 @@ class MUAPI_PT_VSELibrary(MUAPI_PT_Library):
 
 CLASSES = (MUAPI_LibraryState, MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
            MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_AssembleFilm,
-           MUAPI_OT_ExportFilm, MUAPI_OT_BuildBlockout, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
+           MUAPI_OT_ExportFilm, MUAPI_OT_BuildBlockout, MUAPI_OT_ImportMedia, MUAPI_OT_RunWorkflowRecipe, MUAPI_OT_Studio,
            MUAPI_PT_Library, MUAPI_PT_VSELibrary)
