@@ -11,6 +11,8 @@ if "JobManager" in locals():
         "preferences",
         "core.oauth",
         "core.mcp",
+        "core.recipes",
+        "core.camera_path",
         "utils",
         "importers",
         "core.media",

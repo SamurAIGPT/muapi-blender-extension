@@ -143,6 +143,23 @@ Completed media is downloaded into the job folder. Each output has its own previ
 
 For compatible catalog inputs, **Render Camera Still** renders the active camera at the current frame, and **Capture Viewport** saves the current 3D View as an image reference. **Render Animation** renders the scene frame range to MP4; **Playblast** makes a reduced-resolution camera animation preview. **Plan Orbit + Capture First Frame** creates a framed 360° orbit around the selected object, assigns the first frame to an image input when the model has one, and attaches a reduced-resolution playblast to the video input. **Export Selected Mesh as GLB** exports selected mesh objects for models with a `mesh_url` input. These files are kept in the output folder's `inputs` directory and pass through the same snapshot, upload, estimate, and generation flow as manually selected files. Animation capture can take as long as a normal Blender animation render.
 
+For a camera move with authored waypoints, use **Use Camera Path JSON** beside a video input. Camera path files use world-space locations and targets, with frame offsets starting at 0 and ending at `frames - 1`:
+
+```json
+{
+  "version": 1,
+  "name": "Product reveal",
+  "frames": 48,
+  "keyframes": [
+    {"frame": 0, "location": [4, -5, 3], "target": [0, 0, 0]},
+    {"frame": 24, "location": [5, 4, 3], "target": [0, 0, 0], "interpolation": "LINEAR"},
+    {"frame": 47, "location": [-4, -5, 3], "target": [0, 0, 0]}
+  ]
+}
+```
+
+After review and confirmation, Blender creates a camera animation, captures its opening frame for an available image input, and renders a playblast into the video input.
+
 When the 3D catalog exposes **Seed3D 3.0 Mesh to Texture**, the **Texture Selected Mesh** shortcut loads its live schema. Export the selected mesh as GLB, add a front photo and optional views, then request a quote. MuAPI returns a textured 3D model; the extension does not fabricate individual texture-map outputs.
 
 The Studio **Library** shows local outputs and authenticated MuAPI cloud history. Cloud history is account scoped and paginated. Recovering a cloud entry fetches the result for its existing request ID and downloads its files; it does not submit another generation. Local previews are created from downloaded files while offline. Image previews use Blender; video frame and audio waveform previews require an `ffmpeg` executable. Set its path in Preferences when it is not available on `PATH`.

@@ -177,3 +177,17 @@ def catalog_checks(addon, service, scene, image):
     assert state.fields["front_image_url"].image_a
     assert Path(state.fields["video_url"].filepath).is_file()
     print("PASS planned orbit, rendered first-frame handoff and playblast input")
+
+    camera_path = {"version": 1, "name": "Two-shot move", "frames": 2, "keyframes": [
+        {"frame": 0, "location": [4, -5, 3], "target": [0, 0, 0], "interpolation": "LINEAR"},
+        {"frame": 1, "location": [-4, -5, 3], "target": [0, 0, 0], "interpolation": "LINEAR"},
+    ]}
+    with tempfile.TemporaryDirectory() as directory:
+        camera_path_file = Path(directory) / "camera-path.json"
+        camera_path_file.write_text(json.dumps(camera_path), encoding="utf-8")
+        result = bpy.ops.muapi.apply_camera_path_recipe("EXEC_DEFAULT", filepath=str(camera_path_file),
+                                                        field_name="video_url", confirm_dialog=True, approved=True)
+    assert result == {"FINISHED"}, result
+    assert scene.camera.name == "MuAPI Camera Path" and scene.frame_end == 2
+    assert Path(state.fields["video_url"].filepath).is_file()
+    print("PASS authored JSON camera waypoints and media handoff")

@@ -610,6 +610,7 @@ class MUAPI_OT_CaptureRenderInput(bpy.types.Operator):
         old_ffmpeg_format = render.ffmpeg.format
         old_ffmpeg_codec = render.ffmpeg.codec
         old_resolution_percentage = render.resolution_percentage
+        old_resolution_x, old_resolution_y = render.resolution_x, render.resolution_y
         old_frame = scene.frame_current
         try:
             if self.media == "VIEWPORT":
@@ -627,7 +628,17 @@ class MUAPI_OT_CaptureRenderInput(bpy.types.Operator):
                 if is_playblast:
                     import math
                     minimum = math.ceil(16 * 100 / max(1, min(render.resolution_x, render.resolution_y)))
-                    render.resolution_percentage = min(100, max(self.playblast_scale, minimum))
+                    percentage = min(100, max(self.playblast_scale, minimum))
+                    # H.264 requires even frame dimensions. Preserve the source
+                    # aspect ratio while rounding only the temporary playblast
+                    # dimensions up to an encoder-safe size.
+                    render.resolution_x = max(2, math.ceil(render.resolution_x / 2) * 2)
+                    render.resolution_y = max(2, math.ceil(render.resolution_y / 2) * 2)
+                    while percentage < 100 and any(
+                        int(dimension * percentage / 100) % 2 for dimension in (render.resolution_x, render.resolution_y)
+                    ):
+                        percentage += 1
+                    render.resolution_percentage = percentage
                 render.filepath = str(filepath.with_suffix(""))
                 result = bpy.ops.render.render(animation=True, scene=scene.name)
                 if not filepath.is_file():
@@ -656,6 +667,7 @@ class MUAPI_OT_CaptureRenderInput(bpy.types.Operator):
             render.ffmpeg.format = old_ffmpeg_format
             render.ffmpeg.codec = old_ffmpeg_codec
             render.resolution_percentage = old_resolution_percentage
+            render.resolution_x, render.resolution_y = old_resolution_x, old_resolution_y
             scene.frame_set(old_frame)
         self.report({"INFO"}, f"Rendered {filepath.name} as a MuAPI input")
         return {"FINISHED"}
@@ -742,6 +754,10 @@ class MUAPI_OT_PlanOrbitCamera(bpy.types.Operator):
 
         image_field = next((field for field in state.fields if field.kind == "image"), None)
         if image_field:
+            image_field.enabled = True
+        if not video_field.required:
+            video_field.enabled = True
+        if image_field:
             still = bpy.ops.muapi.capture_render_input("EXEC_DEFAULT", field_name=image_field.name, media="IMAGE")
             if "FINISHED" not in still:
                 self.report({"ERROR"}, "Orbit camera is ready, but first-frame capture failed")
@@ -753,6 +769,100 @@ class MUAPI_OT_PlanOrbitCamera(bpy.types.Operator):
             return {"CANCELLED"}
         self.report({"INFO"}, f"Created {self.frame_count}-frame orbit and attached its first frame and playblast inputs")
         return {"FINISHED"}
+
+
+class MUAPI_OT_ApplyCameraPathRecipe(bpy.types.Operator):
+    """Apply user-authored world-space camera waypoints and capture model inputs."""
+    bl_idname = "muapi.apply_camera_path_recipe"
+    bl_label = "Apply Camera Path JSON"
+    bl_description = "Apply a validated JSON camera path, then capture its first frame and playblast"
+
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+    approved: bpy.props.BoolProperty(name="Apply camera path and render inputs", default=False)
+    confirm_dialog: bpy.props.BoolProperty(default=False, options={"HIDDEN"})
+    recipe_name: bpy.props.StringProperty(default="", options={"HIDDEN"})
+    recipe_frames: bpy.props.IntProperty(default=0, options={"HIDDEN"})
+    field_name: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def draw(self, context):
+        self.layout.label(text=self.recipe_name, icon="CAMERA_DATA")
+        self.layout.label(text=f"{self.recipe_frames} frames, world-space keyframes")
+        self.layout.prop(self, "approved")
+
+    def execute(self, context):
+        import json
+        from pathlib import Path
+        from mathutils import Vector
+        from .core.camera_path import validate_camera_path
+
+        path = Path(bpy.path.abspath(self.filepath)).expanduser().resolve()
+        try:
+            recipe = validate_camera_path(json.loads(path.read_text(encoding="utf-8")))
+            if not self.confirm_dialog:
+                self.confirm_dialog = True
+                self.filepath = str(path)
+                self.recipe_name = str(json.loads(path.read_text(encoding="utf-8")).get("name") or path.stem)[:80]
+                self.recipe_frames = recipe["frames"]
+                return context.window_manager.invoke_props_dialog(self, width=420)
+            if not self.approved:
+                raise ValueError("Check the approval box before applying and rendering this camera path")
+            state = state_for(context.scene)
+            video_field = next((field for field in state.fields if field.name == self.field_name), None)
+            if not video_field or video_field.kind != "file":
+                raise ValueError("The loaded model has no video file input")
+            scene = context.scene
+            start, old_end, old_frame, old_camera = scene.frame_start, scene.frame_end, scene.frame_current, scene.camera
+            data = bpy.data.cameras.new("MuAPI Camera Path")
+            camera = bpy.data.objects.new("MuAPI Camera Path", data)
+            scene.collection.objects.link(camera)
+            camera.rotation_mode = "XYZ"
+            try:
+                for point in recipe["keyframes"]:
+                    frame = start + point["frame"]
+                    location, target = Vector(point["location"]), Vector(point["target"])
+                    camera.location = location
+                    camera.rotation_euler = (target - location).to_track_quat("-Z", "Y").to_euler()
+                    camera.keyframe_insert(data_path="location", frame=frame)
+                    camera.keyframe_insert(data_path="rotation_euler", frame=frame)
+                try:
+                    for curve in camera.animation_data.action.fcurves:
+                        for key in curve.keyframe_points:
+                            point = min(recipe["keyframes"], key=lambda spec: abs((start + spec["frame"]) - key.co.x))
+                            key.interpolation = point["interpolation"]
+                except (AttributeError, RuntimeError):
+                    pass
+                scene.camera = camera
+                scene.frame_end = start + recipe["frames"] - 1
+                scene.frame_set(start)
+            except Exception as error:
+                scene.camera = old_camera
+                scene.frame_end = old_end
+                scene.frame_set(old_frame)
+                bpy.data.objects.remove(camera, do_unlink=True)
+                bpy.data.cameras.remove(data)
+                raise ValueError(f"Could not apply camera path: {error}") from None
+            image_field = next((field for field in state.fields if field.kind == "image"), None)
+            if image_field:
+                image_field.enabled = True
+            if not video_field.required:
+                video_field.enabled = True
+            if image_field:
+                result = bpy.ops.muapi.capture_render_input("EXEC_DEFAULT", field_name=image_field.name, media="IMAGE")
+                if "FINISHED" not in result:
+                    raise ValueError("Camera path is ready, but first-frame capture failed")
+            result = bpy.ops.muapi.capture_render_input("EXEC_DEFAULT", field_name=video_field.name, media="PLAYBLAST")
+            if "FINISHED" not in result:
+                raise ValueError("Camera path and first frame are ready, but playblast capture failed")
+            self.report({"INFO"}, f"Applied {len(recipe['keyframes'])} camera waypoints and captured model inputs")
+            return {"FINISHED"}
+        except Exception as error:
+            self.report({"ERROR"}, f"Camera path recipe failed: {error}")
+            return {"CANCELLED"}
 
 
 class MUAPI_OT_SeedTextureWorkflow(bpy.types.Operator):
@@ -896,6 +1006,8 @@ def draw_catalog(layout, context):
                 action.media = "PLAYBLAST"
                 action = column.operator("muapi.plan_orbit_camera", text="Plan Orbit + Capture First Frame", icon="CAMERA_DATA")
                 action.field_name = field.name
+                action = column.operator("muapi.apply_camera_path_recipe", text="Use Camera Path JSON", icon="FILE_FOLDER")
+                action.field_name = field.name
         elif field.kind == "files":
             column.prop(field, "text", text="Paths or URLs (JSON)")
         elif field.kind == "string" and field.name in {"prompt", "prompt_text", "description", "positive_prompt"}:
@@ -924,5 +1036,6 @@ def draw_catalog(layout, context):
 CLASSES = (MUAPI_CatalogModel, MUAPI_CatalogChoice, MUAPI_CatalogField, MUAPI_CatalogState,
            MUAPI_OT_CatalogRefresh, MUAPI_OT_CatalogBalance, MUAPI_OT_CatalogLoad,
            MUAPI_OT_CatalogEstimate, MUAPI_OT_CatalogGenerate, MUAPI_OT_ExportSelectedMesh,
-           MUAPI_OT_CaptureRenderInput, MUAPI_OT_PlanOrbitCamera, MUAPI_OT_SeedTextureWorkflow,
+           MUAPI_OT_CaptureRenderInput, MUAPI_OT_PlanOrbitCamera, MUAPI_OT_ApplyCameraPathRecipe,
+           MUAPI_OT_SeedTextureWorkflow,
            MUAPI_OT_PromptBuilder, MUAPI_OT_PromptRandomize)
