@@ -108,6 +108,14 @@ class StudioTests(unittest.TestCase):
         urls = result_files(result, "image", ["outputs"])
         self.assertEqual([value for _, value in urls], ["https://example.test/a.png", "https://example.test/b.png"])
 
+    def test_3d_result_keeps_all_supported_model_variants(self):
+        result = {"outputs": ["https://example.test/model.glb", "https://example.test/model.obj",
+                              "https://example.test/preview.png", "https://example.test/rig.fbx",
+                              "https://example.test/points.ply"]}
+        files = result_files(result, "model_3d", ["outputs"])
+        self.assertEqual([value.rsplit("/", 1)[-1] for _, value in files],
+                         ["model.glb", "model.obj", "rig.fbx", "points.ply"])
+
     def test_non_media_links_are_not_downloaded(self):
         self.assertEqual(result_files({"outputs": ["https://example.test/report.json"]}, "image"), [])
 

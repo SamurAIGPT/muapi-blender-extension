@@ -4,7 +4,7 @@ Comparison of the current `muapi-blender-extension` implementation against the `
 
 ## Summary
 
-`muapi-blender-extension` currently implements the core durable job engine, scoped disk storage, dynamic catalog/schema forms, pre-generation USD estimates, account balance checks, multi-lane Studio (`MODEL_3D`, `IMAGE`, `VIDEO`, `AUDIO`, `UTILITY`), local preview generation (FFmpeg), local/cloud history recovery, and basic scene imports (`GLB`/`OBJ`, Image Editor, single-image material assignment, VSE strips).
+`muapi-blender-extension` currently implements the core durable job engine, scoped disk storage, dynamic catalog/schema forms, pre-generation USD estimates, account balance checks, multi-lane Studio (`MODEL_3D`, `IMAGE`, `VIDEO`, `AUDIO`, `UTILITY`), local preview generation (FFmpeg), local/cloud history recovery, and scene imports for GLB, glTF, OBJ, FBX, and PLY alongside image, material, world, and VSE actions.
 
 The extension now also exports selected mesh objects to a local GLB for a model's `mesh_url` input, captures an active-camera still for image model inputs, and renders the scene frame range to MP4 for video inputs. These files enter the existing upload and estimate flow. The items below remain **not yet implemented** or partially supported.
 
@@ -24,6 +24,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **Workflow Recipes**: Studio and the headless CLI run versioned JSON workflows with up to 20 live model steps, schema-validated parameters, downloaded-file references between steps, per-stage estimates, durable jobs, and an explicit cumulative quote ceiling. Studio now includes an in-Blender editor to add the loaded catalog model, load/edit each step from its live schema, reorder/remove steps, save a recipe JSON file, and estimate/run the saved recipe. MuAPI still determines final charges.
 
 ## 3. Scene Application & Asset Management Gaps
+- **3D Result Import and Organization**: Completed results support GLB, glTF, OBJ, FBX, and PLY, including safe archive extraction and selectable multi-model archive contents. Imports can be grouped in a named MuAPI collection with cursor placement and scale controls; FBX animation is retained where provided by the file. Gaussian splats still require a real model/output contract.
 
 ## 4. UI & UX Features
 - **Floating Viewport Composer**: Implemented as the MuAPI Studio popup, with Library and dynamic Catalog pages available from the 3D Viewport and VSE.

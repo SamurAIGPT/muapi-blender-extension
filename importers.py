@@ -10,6 +10,9 @@ __all__ = [
     "import_image_as_texture",
     "import_glb",
     "import_obj",
+    "import_fbx",
+    "import_ply",
+    "import_model",
     "resize_image_to_target",
     "import_image_to_editor",
     "add_audio_to_vse",
@@ -122,6 +125,101 @@ def import_obj(
                 obj.location += Vector(location)
 
     return new_objects
+
+
+def import_fbx(
+    filepath: str,
+    *,
+    name: str = "muapi_model",
+) -> list[bpy.types.Object]:
+    before = set(bpy.data.objects)
+    if not hasattr(bpy.ops.import_scene, "fbx"):
+        try:
+            import addon_utils
+            addon_utils.enable("io_scene_fbx", default_set=False)
+        except Exception as error:
+            raise RuntimeError("Blender's FBX importer is unavailable") from error
+    bpy.ops.import_scene.fbx(filepath=filepath, use_anim=True)
+    objects = list(set(bpy.data.objects) - before)
+    _rename_import_roots(objects, name)
+    return objects
+
+
+def import_ply(
+    filepath: str,
+    *,
+    name: str = "muapi_model",
+) -> list[bpy.types.Object]:
+    before = set(bpy.data.objects)
+    if not hasattr(bpy.ops.wm, "ply_import"):
+        raise RuntimeError("Blender's PLY importer is unavailable")
+    bpy.ops.wm.ply_import(filepath=filepath)
+    objects = list(set(bpy.data.objects) - before)
+    _rename_import_roots(objects, name)
+    return objects
+
+
+def _rename_import_roots(objects, name):
+    roots = [obj for obj in objects if obj.parent is None]
+    for index, obj in enumerate(roots):
+        obj.name = f"{name}_{index}" if index else name
+
+
+def organize_model_objects(
+    objects: list[bpy.types.Object],
+    *,
+    collection_name: str,
+    location: tuple[float, float, float] | None = None,
+    scale: float = 1.0,
+) -> bpy.types.Collection:
+    if not objects:
+        raise ValueError("Model contained no objects")
+    if scale <= 0:
+        raise ValueError("Model scale must be greater than zero")
+    scene = bpy.context.scene
+    collection = bpy.data.collections.get(collection_name)
+    if collection is None:
+        collection = bpy.data.collections.new(collection_name)
+    if collection.name not in scene.collection.children:
+        scene.collection.children.link(collection)
+    for obj in objects:
+        for old_collection in list(obj.users_collection):
+            if old_collection is not collection:
+                old_collection.objects.unlink(obj)
+        if collection.name not in obj.users_collection:
+            collection.objects.link(obj)
+    roots = [obj for obj in objects if obj.parent is None]
+    from mathutils import Vector
+    offset = Vector(location) if location is not None else Vector((0.0, 0.0, 0.0))
+    for obj in roots:
+        obj.scale = tuple(component * scale for component in obj.scale)
+        if location is not None:
+            obj.location += offset
+    return collection
+
+
+def import_model(
+    filepath: str,
+    *,
+    name: str = "muapi_model",
+    collection_name: str,
+    location: tuple[float, float, float] | None = None,
+    scale: float = 1.0,
+) -> list[bpy.types.Object]:
+    from pathlib import Path
+    suffix = Path(filepath).suffix.lower()
+    if suffix in {".glb", ".gltf"}:
+        objects = import_glb(filepath, name=name)
+    elif suffix == ".obj":
+        objects = import_obj(filepath, name=name)
+    elif suffix == ".fbx":
+        objects = import_fbx(filepath, name=name)
+    elif suffix == ".ply":
+        objects = import_ply(filepath, name=name)
+    else:
+        raise ValueError(f"Unsupported model format: {suffix or 'unknown'}")
+    organize_model_objects(objects, collection_name=collection_name, location=location, scale=scale)
+    return objects
 
 
 def resize_image_to_target(

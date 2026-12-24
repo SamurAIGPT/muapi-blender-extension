@@ -102,10 +102,13 @@ This phase supports flat schema fields, primitive lists and image references.
 Models with unsupported conditional or nested forms show an error instead of
 silently omitting required inputs. Output-format choices prefer standalone GLB
 when a model exposes a format selector. The importer supports standalone GLB,
-glTF, and OBJ files, plus ZIP results containing those model formats and their
-sidecars.
+glTF, OBJ, FBX, and PLY files, plus ZIP results containing those model formats
+and their sidecars. Each imported result is grouped in a named MuAPI collection.
+Choose the downloaded variant in the import dialog, set its cursor placement and
+scale, and import another variant later if needed. FBX animation is retained
+when present; PLY imports as the geometry Blender's PLY importer exposes.
 
-Completed 3D ZIP results can also be imported directly. The extension extracts GLB, glTF, or OBJ packages with their sidecars into the job folder, rejects unsafe paths and links, and keeps the extracted files for inspection and retry.
+Completed 3D ZIP results can also be imported directly. The extension safely extracts GLB, glTF, FBX, OBJ, or PLY packages with their sidecars into the job folder, rejects unsafe paths and links, and lets you select among model variants in the import dialog. Extracted files remain available for inspection and retry.
 
 Jobs run asynchronously in the background. Monitor them in the **Active Jobs**
 sub-panel. Models are saved under your output directory in a separate folder per
@@ -132,8 +135,8 @@ separate actions.
 - Recovered jobs never auto-import. Use **Import into Current Scene** explicitly;
   **Import Again** deliberately creates another copy and supports Blender Undo.
 - **Open Saved Files** opens that job's folder, including staged source images.
-  Standalone GLB and OBJ outputs are supported. Multi-file glTF packages require
-  manual handling. Download and import errors remain visible with recovery actions.
+  Standalone GLB, glTF, OBJ, FBX, and PLY outputs are supported. Download and
+  import errors remain visible with recovery actions.
 - Loading a different blend file invalidates automatic scene application. A
   previous interrupted import is retained for inspection instead of replayed.
 

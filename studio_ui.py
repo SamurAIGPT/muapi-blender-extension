@@ -1031,7 +1031,8 @@ def draw_library(layout, context):
                         action = row.operator("muapi.import_media", text=label)
                         action.job_id, action.file_index, action.destination = record["job_id"], index, destination
             else:
-                row.operator("muapi.import_job").job_id = record["job_id"]
+                action = row.operator("muapi.import_job")
+                action.job_id, action.file_index = record["job_id"], index
                 reuse = row.operator("muapi.use_as_input", text="Use in 3D", icon="DECORATE_LINKED")
                 reuse.job_id, reuse.file_index, reuse.lane = record["job_id"], index, "MODEL_3D"
 

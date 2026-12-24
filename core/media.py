@@ -10,7 +10,7 @@ EXTENSIONS = {
     "image": {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".exr", ".avif"},
     "video": {".mp4", ".mov", ".webm", ".mkv", ".avi"},
     "audio": {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"},
-    "model_3d": {".glb", ".gltf", ".obj", ".zip"},
+    "model_3d": {".glb", ".gltf", ".obj", ".fbx", ".ply", ".zip"},
 }
 UTILITY_MODELS = {"ai-background-remover", "ai-image-upscale", "ai-image-face-swap"}
 LANE_GROUPS = {"MODEL_3D": ["3d"], "IMAGE": ["image"], "VIDEO": ["video", "avatar"],
@@ -67,7 +67,7 @@ def result_files(result, kind, keys=()):
         except (TypeError, KeyError, ValueError, IndexError):
             continue
     add("", result)
-    return found[:1] if kind == "model_3d" else found[:32]
+    return found[:32]
 
 
 def make_preview(path, output, executable=""):

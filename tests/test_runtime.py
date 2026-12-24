@@ -160,6 +160,20 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.service.posts[0][0], "/api/v1/meshy-6-text-to-3d")
         self.assertTrue(all(h == "Bearer test-secret" for h in self.service.headers))
 
+    def test_3d_download_keeps_each_supported_mesh_variant(self):
+        self.service.result_response = {"outputs": [
+            self.service.url + "/primary.glb", self.service.url + "/variant.obj",
+            self.service.url + "/rig.fbx", self.service.url + "/points.ply"]}
+        self.service.assets = {"/primary.glb": b"glb", "/variant.obj": b"obj",
+                               "/rig.fbx": b"fbx", "/points.ply": b"ply"}
+        record = self.submit()
+        self.finish()
+        self.assertEqual(record["status"], "complete")
+        self.assertEqual(set(record["downloaded_files"]), {
+            "outputs.0", "outputs.1", "outputs.2", "outputs.3"})
+        self.assertEqual([Path(path).read_bytes() for path in record["downloaded_files"].values()],
+                         [b"glb", b"obj", b"fbx", b"ply"])
+
     def test_image_upload_uses_same_connection_and_staged_file(self):
         source = self.directory / "image.png"
         source.write_bytes(b"image-data")

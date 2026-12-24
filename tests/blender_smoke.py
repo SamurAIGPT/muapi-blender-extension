@@ -125,7 +125,58 @@ def run():
             assert record["application"] == "pending"
             assert bpy.ops.muapi.import_job(job_id=record["job_id"], location=(5, 0, 0)) == {"FINISHED"}
             assert sorted(round(obj.location.x) for obj in other.objects) == [6, 8]
+            result_collection = next(collection for collection in bpy.data.collections
+                                     if collection.name.startswith("MuAPI ")
+                                     and record["job_id"][:8] in collection.name)
+            assert result_collection.objects and all(result_collection.objects.get(obj.name) is obj
+                                                     for obj in other.objects)
             print("PASS scene switch and explicit recovery import")
+
+            # Multi-output selection, scene grouping, scaling, and supported native formats.
+            addon_utils.enable("io_scene_fbx", default_set=False)
+            bpy.ops.object.select_all(action="DESELECT")
+            bpy.ops.mesh.primitive_cube_add(location=(0, 0, 0))
+            model_source = bpy.context.object
+            material = bpy.data.materials.new("MuAPI Import Fidelity")
+            model_source.data.materials.append(material)
+            model_source.keyframe_insert(data_path="location", frame=1)
+            model_source.location.x = 2
+            model_source.keyframe_insert(data_path="location", frame=10)
+            bpy.context.scene.frame_set(1)
+            model_fixtures = {"glb": fixture}
+            for key, operator, suffix, selection_arg in (("obj", bpy.ops.wm.obj_export, ".obj", "export_selected_objects"),
+                                          ("fbx", bpy.ops.export_scene.fbx, ".fbx", "use_selection"),
+                                          ("ply", bpy.ops.wm.ply_export, ".ply", "export_selected_objects")):
+                path = directory / ("import-" + key + suffix)
+                options = {selection_arg: True}
+                if key == "fbx":
+                    options["bake_anim"] = True
+                operator(filepath=str(path), **options)
+                assert path.is_file() and path.stat().st_size > 0
+                model_fixtures[key] = path
+            bpy.data.objects.remove(model_source, do_unlink=True)
+            original_downloads = dict(record["downloaded_files"])
+            manager.engine.update(record, downloaded_files={key: str(path) for key, path in model_fixtures.items()},
+                                  application="pending")
+            collections_before_variants = set(bpy.data.collections)
+            for index, key in enumerate(model_fixtures):
+                assert bpy.ops.muapi.import_job(job_id=record["job_id"], file_index=index,
+                    location=(20 + index * 10, 0, 0), scale=1.5) == {"FINISHED"}, key
+                collection = next(collection for collection in bpy.data.collections
+                                  if record["job_id"][:8] in collection.name)
+                imported = list(collection.objects)
+                assert imported and all(collection.objects.get(obj.name) is obj for obj in imported), key
+                assert any(abs(obj.scale.x - 1.5) < 0.001 for obj in imported if obj.parent is None), key
+                if key in {"obj", "fbx"}:
+                    assert any(obj.type == "MESH" and obj.data.materials for obj in imported), key
+                if key == "fbx":
+                    assert any(obj.animation_data and obj.animation_data.action for obj in imported), key
+                for obj in imported:
+                    bpy.data.objects.remove(obj, do_unlink=True)
+            for collection in set(bpy.data.collections) - collections_before_variants:
+                bpy.data.collections.remove(collection)
+            manager.engine.update(record, downloaded_files=original_downloads, application="pending")
+            print("PASS selected GLB/OBJ/FBX/PLY outputs, organized collection, placement and scale")
 
             # Every existing 3D operator branch must retain its backend contract.
             bpy.context.window.scene = origin

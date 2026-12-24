@@ -318,11 +318,43 @@ class MUAPI_OT_ImportJob(bpy.types.Operator):
     bl_description = "Import the saved model at the 3D cursor in the current scene"
     bl_options = {"REGISTER", "UNDO"}
     job_id: bpy.props.StringProperty()
+    file_index: bpy.props.IntProperty(name="Downloaded File", min=0, default=0)
+    model_variant: bpy.props.IntProperty(name="Model in Archive", min=0, default=0)
     location: bpy.props.FloatVectorProperty(size=3)
+    scale: bpy.props.FloatProperty(name="Scale", default=1.0, min=0.0001, max=10000.0)
 
     def invoke(self, context, event):
         self.location = context.scene.cursor.location
-        return self.execute(context)
+        record = JobManager.get().engine.records.get(self.job_id)
+        self._archive_variants_by_file = {}
+        if record:
+            files = list(record.get("downloaded_files", {}).values())
+            for index, path in enumerate(files):
+                if Path(path).suffix.lower() != ".zip":
+                    continue
+                try:
+                    from .core.archive import list_model_archive
+                    self._archive_variants_by_file[index] = [Path(item).name for item in list_model_archive(path)]
+                except Exception:
+                    self._archive_variants_by_file[index] = []
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        layout = self.layout
+        record = JobManager.get().engine.records.get(self.job_id)
+        files = list(record.get("downloaded_files", {}).values()) if record else []
+        layout.prop(self, "file_index")
+        for index, path in enumerate(files):
+            layout.label(text=f"{index}: {Path(path).name}", icon="FILE_3D" if Path(path).suffix.lower() in {
+                ".glb", ".gltf", ".obj", ".fbx", ".ply", ".zip"} else "FILE")
+        variants_by_file = getattr(self, "_archive_variants_by_file", {})
+        variants = variants_by_file.get(self.file_index, [])
+        if len(variants) > 1:
+            layout.prop(self, "model_variant")
+            for index, name in enumerate(variants):
+                layout.label(text=f"{index}: {name}")
+        layout.prop(self, "location")
+        layout.prop(self, "scale")
 
     def execute(self, context):
         manager = JobManager.get()
@@ -334,17 +366,18 @@ class MUAPI_OT_ImportJob(bpy.types.Operator):
             self.report({"ERROR"}, "Previous import was interrupted. Inspect the scene and saved model before importing manually.")
             return {"CANCELLED"}
         paths = list(record["downloaded_files"].values())
-        if not paths or not Path(paths[0]).is_file():
+        if not paths or not 0 <= self.file_index < len(paths) or not Path(paths[self.file_index]).is_file():
             self.report({"ERROR"}, "Saved model is missing. Retry the download.")
             return {"CANCELLED"}
-        if Path(paths[0]).suffix.lower() == ".zip":
+        model_path = paths[self.file_index]
+        if Path(model_path).suffix.lower() == ".zip":
             try:
                 from .core.archive import resolve_model_archive
-                paths[0] = resolve_model_archive(paths[0])
+                model_path = resolve_model_archive(model_path, self.model_variant)
             except Exception as error:
                 self.report({"ERROR"}, f"Could not prepare model archive: {error}")
                 return {"CANCELLED"}
-        if Path(paths[0]).suffix.lower() not in {".glb", ".gltf", ".obj"}:
+        if Path(model_path).suffix.lower() not in {".glb", ".gltf", ".obj", ".fbx", ".ply"}:
             self.report({"ERROR"}, "This result is not a supported standalone model")
             return {"CANCELLED"}
         before = set(bpy.data.objects)
@@ -354,11 +387,20 @@ class MUAPI_OT_ImportJob(bpy.types.Operator):
         active = context.view_layer.objects.active
         try:
             manager.engine.update(record, application="applying")
-            from .importers import import_glb, import_obj
-            importer = import_obj if Path(paths[0]).suffix.lower() == ".obj" else import_glb
-            objects = importer(paths[0], name=f"muapi_3d_{self.job_id[:12]}", location=self.location)
+            from .importers import import_model
+            label = (record.get("label") or "3D Result").strip()[:48]
+            collection_name = f"MuAPI {label} [{self.job_id[:8]}]"
+            objects = import_model(model_path, name=f"muapi_3d_{self.job_id[:12]}_{Path(model_path).stem[:32]}",
+                                   collection_name=collection_name, location=self.location, scale=self.scale)
             if not objects:
                 raise ValueError("Model contained no objects")
+            imported_roots = [obj for obj in objects if obj.parent is None]
+            for obj in context.selected_objects:
+                obj.select_set(False)
+            for obj in objects:
+                obj.select_set(True)
+            if imported_roots:
+                context.view_layer.objects.active = imported_roots[0]
             manager.engine.update(record, application="applied", error=None)
         except Exception as error:
             for obj in set(bpy.data.objects) - before:
