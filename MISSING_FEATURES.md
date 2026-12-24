@@ -33,7 +33,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 
 ## 5. Automation & Local MCP Server
 - **Local Blender MCP Server**: Implemented as a token-protected loopback HTTP MCP endpoint. It exposes scene, jobs, and cached catalog inspection plus quote-then-explicit-approval generation through the shared Studio catalog and durable `Engine`. Interoperability with external MCP clients has not yet been checked.
-- **Headless CLI Entry Point**: No `--command` headless agent runner.
+- **Headless CLI Entry Point**: Implemented in `scripts/muapi_command.py` for scene/job/model inspection, estimates, and approved generation with a required USD spending cap. It requires an enabled extension and saved Studio form in the selected Blender profile.
 
 ## 6. Distribution, CI & Compatibility Tooling
 - **Remote Extension Repository (`index.json`)**: No hosted repository feed for native Blender auto-updates; distribution is manual via `scripts/package.py` (`dist/muapi-ai-<version>.zip`).

@@ -28,6 +28,19 @@ Preferences also support **Browser Sign-In** through MuAPI's public OAuth PKCE f
 
 Enable **Local MCP Server** in the extension preferences to expose Blender to a local MCP client. The server binds only to `127.0.0.1`; reveal and copy the bearer token, then configure the client to send it as `Authorization: Bearer <token>` to the shown `/mcp` URL. Rotate the token to invalidate existing clients. The tools can inspect the active scene, jobs, and cached live catalog. Generation uses the loaded Studio model and inputs: request a quote, read the quote and expiry, then call `approve_generation` with that `quote_id` and the exact `APPROVE` value. No generation is submitted by the quote step.
 
+### Headless commands
+
+Run the bundled command script with Blender's Python option and pass its arguments after `--`:
+
+```powershell
+blender -b project.blend --python scripts/muapi_command.py -- --command inspect-scene
+blender -b project.blend --python scripts/muapi_command.py -- --command models --lane IMAGE
+blender -b project.blend --python scripts/muapi_command.py -- --command quote --lane MODEL_3D
+blender -b project.blend --python scripts/muapi_command.py -- --command generate --lane MODEL_3D --confirm APPROVE --max-cost 0.50
+```
+
+The CLI requires the extension to be enabled in that Blender profile and reads the saved active Studio lane, loaded model, and inputs. `generate` makes a fresh server estimate and stops if the quoted cost exceeds `--max-cost`; `--confirm APPROVE` is also required. Output is one JSON result line for scripts and agents.
+
 ### Dynamic models, parameters and prices
 
 The catalog uses your configured MuAPI server's `/api/v1/models?group_of=3d` and model-detail

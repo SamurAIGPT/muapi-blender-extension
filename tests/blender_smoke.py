@@ -79,6 +79,11 @@ def run():
             manager._ensure_mcp()
             assert manager.mcp is None, "MCP server did not stop when disabled"
             print("PASS local MCP loopback lifecycle and live Blender scene tool")
+            cli_spec = importlib.util.spec_from_file_location("muapi_command_smoke", package_root / "scripts" / "muapi_command.py")
+            cli = importlib.util.module_from_spec(cli_spec)
+            cli_spec.loader.exec_module(cli)
+            assert cli.main(["--command", "inspect-scene"]) == 0
+            print("PASS headless command runner finds the enabled extension and inspects Blender")
             origin = bpy.context.scene
             origin.cursor.location = (10, 0, 0)
             image = bpy.data.images.new("test-reference", width=8, height=8)
