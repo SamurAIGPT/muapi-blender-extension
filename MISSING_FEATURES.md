@@ -37,4 +37,4 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 
 ## 6. Distribution, CI & Compatibility Tooling
 - **Remote Extension Repository (`index.json`)**: No hosted repository feed for native Blender auto-updates; distribution is manual via `scripts/package.py` (`dist/muapi-ai-<version>.zip`).
-- **CI & Cross-Platform Native Matrix**: `tests/blender_smoke.py` exists for local isolated `bpy` runs, but there is no automated CI workflow running native Blender checks across Windows/macOS/Linux and Blender 4.2–5.x.
+- **CI & Cross-Platform Native Matrix**: `.github/workflows/ci.yml` runs unit tests and packaged native Blender smoke checks on Windows, macOS, and Linux with Blender 4.2, 4.5, and 5.2. The first hosted CI results are pending.

@@ -34,7 +34,8 @@ paths_exclude_pattern = [
     "*.zip",
     "dist/",
     "Makefile",
-    "scripts/",
+    "scripts/package.py",
+    "scripts/check_live_catalog.py",
     "tests/",
     "*.md",
 ]
