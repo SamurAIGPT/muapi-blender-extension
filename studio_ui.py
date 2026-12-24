@@ -25,6 +25,7 @@ class MUAPI_LibraryState(bpy.types.PropertyGroup):
         ("UTILITY", "Utility", ""), ("MODEL_3D", "3D", "")], default="IMAGE")
     film_recipe: bpy.props.StringProperty(name="Film Recipe JSON", subtype="FILE_PATH")
     film_review_scene: bpy.props.BoolProperty(name="Create Review Scene", default=False)
+    film_shot_scenes: bpy.props.BoolProperty(name="Create Editable Shot Scenes", default=False)
     blockout_recipe: bpy.props.StringProperty(name="Blockout JSON", subtype="FILE_PATH")
     blockout_rebuild: bpy.props.BoolProperty(name="Replace Existing Blockout", default=False)
 
@@ -318,6 +319,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
     folder: bpy.props.StringProperty(default="")
     recipe_file: bpy.props.StringProperty(subtype="FILE_PATH")
     create_review_scene: bpy.props.BoolProperty(default=False)
+    create_shot_scenes: bpy.props.BoolProperty(default=False)
 
     def execute(self, context):
         owner = manager()
@@ -349,7 +351,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
             return {"CANCELLED"}
         source_scene = context.scene
         scene = source_scene
-        if self.recipe_file and self.create_review_scene:
+        if self.recipe_file and (self.create_review_scene or self.create_shot_scenes):
             scene = bpy.data.scenes.new(review_title[:63])
             for name in ("resolution_x", "resolution_y", "resolution_percentage", "fps", "fps_base", "engine"):
                 try:
@@ -367,6 +369,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
         strips = _vse_editable_strips(editor)
         used = {strip.channel for strip in strips}
         created = []
+        created_scenes = []
         frame = scene.frame_current
         previous_movie = None
         previous_sound = None
@@ -381,33 +384,89 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
             for number, (_, filename, trim_start, trim_end, transition) in enumerate(videos, 1):
                 name = f"MuAPI Film Shot {number:02d}"
                 transition_frames = transition["frames"] if transition else 0
+                outgoing_transition = (videos[number][4]["frames"]
+                                       if number < len(videos) and videos[number][4] else 0)
                 if transition_frames and previous_movie is None:
                     raise ValueError("A transition needs a preceding video shot")
                 shot_start = frame - transition_frames
-                movie = strips.new_movie(name=name, filepath=filename, channel=free_channel(), frame_start=shot_start)
+                shot_scene = None
+                if self.create_shot_scenes:
+                    shot_scene = bpy.data.scenes.new(f"{review_title[:40]} · Shot {number:02d}")
+                    created_scenes.append(shot_scene)
+                    for attr in ("resolution_x", "resolution_y", "resolution_percentage", "fps", "fps_base", "engine"):
+                        try:
+                            setattr(shot_scene.render, attr, getattr(source_scene.render, attr))
+                        except (AttributeError, TypeError):
+                            pass
+                    shot_scene.frame_start = 1
+                    shot_scene.frame_end = source_scene.frame_end
+                    shot_scene.render.use_sequencer = True
+                    child_editor = shot_scene.sequence_editor_create()
+                    child_strips = _vse_editable_strips(child_editor)
+                    source_movie = child_strips.new_movie(name=name + " Source", filepath=filename,
+                                                          channel=1, frame_start=1)
+                    source_movie.frame_offset_start = trim_start
+                    source_movie.frame_offset_end = trim_end
+                    if source_movie.frame_final_duration <= transition_frames + outgoing_transition:
+                        raise ValueError(f"Shot {number} is too short for its trims and transitions")
+                    source_sound = None
+                    try:
+                        source_sound = child_strips.new_sound(name=name + " Audio", filepath=filename,
+                                                              channel=2, frame_start=1)
+                        source_sound.frame_offset_start = trim_start
+                        source_sound.frame_offset_end = trim_end
+                        if source_sound.frame_duration <= 1:
+                            child_strips.remove(source_sound)
+                            source_sound = None
+                        elif source_sound.frame_final_end != source_movie.frame_final_end:
+                            source_sound.frame_final_end = source_movie.frame_final_end
+                    except RuntimeError:
+                        source_sound = None
+                    shot_scene.frame_end = source_movie.frame_final_end - 1
+                    shot_scene.frame_set(1)
+                    if source_sound:
+                        if transition_frames:
+                            source_sound.volume = 0.0
+                            source_sound.keyframe_insert(data_path="volume", frame=1)
+                            source_sound.volume = 1.0
+                            source_sound.keyframe_insert(data_path="volume", frame=1 + transition_frames)
+                        if outgoing_transition:
+                            source_sound.volume = 1.0
+                            source_sound.keyframe_insert(data_path="volume",
+                                frame=shot_scene.frame_end - outgoing_transition)
+                            source_sound.volume = 0.0
+                            source_sound.keyframe_insert(data_path="volume", frame=shot_scene.frame_end)
+                    movie = strips.new_scene(name=name, scene=shot_scene,
+                                             channel=free_channel(), frame_start=shot_start)
+                    movie.scene_input = "SEQUENCER"
+                else:
+                    movie = strips.new_movie(name=name, filepath=filename,
+                                             channel=free_channel(), frame_start=shot_start)
                 created.append(movie)
-                movie.frame_offset_start = trim_start
-                movie.frame_offset_end = trim_end
+                if not shot_scene:
+                    movie.frame_offset_start = trim_start
+                    movie.frame_offset_end = trim_end
                 if movie.frame_final_duration <= transition_frames:
                     raise ValueError(f"Shot {number} is too short for its trims and incoming transition")
                 if transition_frames and previous_movie.frame_final_duration <= transition_frames + previous_transition_frames:
                     raise ValueError(f"Shot {number - 1} is too short for its incoming and outgoing transitions")
-                if not _fit_movie_strip_to_target(scene, movie, None, None):
+                if not shot_scene and not _fit_movie_strip_to_target(scene, movie, None, None):
                     _schedule_fit_retry(scene, movie, None, None)
                 sound = None
-                try:
-                    sound = strips.new_sound(name=name + " audio", filepath=filename,
-                                             channel=free_channel(), frame_start=shot_start)
-                    created.append(sound)
-                    sound.frame_offset_start = trim_start
-                    sound.frame_offset_end = trim_end
-                    if sound.frame_duration <= 1:
-                        strips.remove(sound)
-                        created.remove(sound)
-                    elif sound.frame_final_end != movie.frame_final_end:
-                        sound.frame_final_end = movie.frame_final_end
-                except RuntimeError:
-                    pass
+                if not shot_scene:
+                    try:
+                        sound = strips.new_sound(name=name + " audio", filepath=filename,
+                                                 channel=free_channel(), frame_start=shot_start)
+                        created.append(sound)
+                        sound.frame_offset_start = trim_start
+                        sound.frame_offset_end = trim_end
+                        if sound.frame_duration <= 1:
+                            strips.remove(sound)
+                            created.remove(sound)
+                        elif sound.frame_final_end != movie.frame_final_end:
+                            sound.frame_final_end = movie.frame_final_end
+                    except RuntimeError:
+                        pass
                 if transition_frames:
                     effect = strips.new_effect(name=f"MuAPI Crossfade {number - 1:02d}-{number:02d}",
                         type=transition["type"], channel=free_channel(),
@@ -439,6 +498,11 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                 if context.window:
                     context.window.scene = source_scene
                 bpy.data.scenes.remove(scene)
+            for shot_scene in created_scenes:
+                try:
+                    bpy.data.scenes.remove(shot_scene)
+                except (ReferenceError, RuntimeError):
+                    pass
             self.report({"ERROR"}, f"Could not assemble film timeline: {error}")
             return {"CANCELLED"}
         self.report({"INFO"}, f"Assembled {len(videos)} video shot(s) starting at frame {scene.frame_current}")
@@ -774,6 +838,7 @@ def draw_library(layout, context):
     layout.prop(state, "reuse_lane")
     layout.prop(state, "film_recipe")
     layout.prop(state, "film_review_scene")
+    layout.prop(state, "film_shot_scenes")
     filters = layout.row(align=True)
     filters.prop(state, "folder_filter", text="Folder")
     filters.prop(state, "tag_filter", text="Tag")
@@ -782,6 +847,7 @@ def draw_library(layout, context):
     assemble.folder = state.folder_filter
     assemble.recipe_file = bpy.path.abspath(state.film_recipe) if state.film_recipe else ""
     assemble.create_review_scene = state.film_review_scene
+    assemble.create_shot_scenes = state.film_shot_scenes
     row.operator("muapi.export_film", icon="RENDER_ANIMATION")
     for record in records:
         tags = record.get("tags", [])

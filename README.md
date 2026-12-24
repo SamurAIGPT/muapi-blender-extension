@@ -170,9 +170,9 @@ In Saved Results, **Use in [lane]** loads a compatible image, video, audio, or G
 
 Saved Results can also be organized into named folders with comma-separated tags. Folder and tag filters narrow the local library, and this metadata is stored with the durable job record.
 
-To assemble a film from completed MuAPI video jobs, set the Saved Results **Folder** filter to the exact folder, click **Assemble Folder Videos**, and then **Export Film to MP4**. Clips are ordered by job creation time, placed consecutively from the current frame, and include their source audio when present. Export temporarily uses the VSE and restores the scene render settings afterward.
+To assemble a film from completed MuAPI video jobs, set the Saved Results **Folder** filter to the exact folder, click **Assemble Folder Videos**, and then **Export Film to MP4**. Clips are ordered by job creation time, placed consecutively from the current frame, and include their source audio when present. Enable **Create Editable Shot Scenes** to put each clip and its audio into a separate scene and reference those scenes from the master VSE timeline. Edits to the source strips in a shot scene flow through to the master timeline. Export temporarily uses the VSE and restores the scene render settings afterward.
 
-For a chosen shot order or a separate review scene, select a JSON file in **Film Recipe JSON** and enable **Create Review Scene** if desired. Use completed video `request_id` values shown in Active Jobs:
+For a chosen shot order or a separate review scene, select a JSON file in **Film Recipe JSON**. **Create Review Scene** makes a separate master timeline; **Create Editable Shot Scenes** creates a separate editable scene for each shot and automatically creates the master timeline. Use completed video `request_id` values shown in Active Jobs:
 
 ```json
 {

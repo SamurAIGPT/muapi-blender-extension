@@ -231,22 +231,30 @@ def studio_checks(addon, service):
     recipe_path.write_text(json.dumps({"title": "Recipe Review", "shots": [
         {"job_id": second_video_id, "trim_start": 1, "trim_end": 1},
         {"job_id": video["job_id"], "transition_in": {"type": "GAMMA_CROSS", "frames": 2}}]}), encoding="utf-8")
-    assert bpy.ops.muapi.assemble_film(recipe_file=str(recipe_path), create_review_scene=True) == {"FINISHED"}
+    assert bpy.ops.muapi.assemble_film(recipe_file=str(recipe_path), create_review_scene=True,
+                                       create_shot_scenes=True) == {"FINISHED"}
     review_scene = bpy.context.window.scene
     assert review_scene != scene and review_scene.name.startswith("Recipe Review")
     review_strips = review_scene.sequence_editor.strips if hasattr(review_scene.sequence_editor, "strips") else review_scene.sequence_editor.sequences
-    review_movies = sorted((strip for strip in review_strips if strip.type == "MOVIE"), key=lambda strip: strip.frame_start)
-    assert len(review_movies) == 2 and review_movies[0].filepath.endswith("movie-second.mp4")
-    assert review_movies[0].frame_offset_start == 1 and review_movies[0].frame_offset_end == 1
-    assert review_movies[1].filepath.endswith("result_00.mp4")
-    assert review_movies[0].frame_final_end > review_movies[1].frame_start
+    review_shots = sorted((strip for strip in review_strips if strip.type == "SCENE"), key=lambda strip: strip.frame_start)
+    assert len(review_shots) == 2
+    first_editor = review_shots[0].scene.sequence_editor
+    first_shot_strips = first_editor.strips if hasattr(first_editor, "strips") else first_editor.sequences
+    first_movie = next(strip for strip in first_shot_strips if strip.type == "MOVIE")
+    assert first_movie.filepath.endswith("movie-second.mp4")
+    assert first_movie.frame_offset_start == 1 and first_movie.frame_offset_end == 1
+    second_editor = review_shots[1].scene.sequence_editor
+    second_shot_strips = second_editor.strips if hasattr(second_editor, "strips") else second_editor.sequences
+    assert next(strip for strip in second_shot_strips if strip.type == "MOVIE").filepath.endswith("result_00.mp4")
+    assert review_shots[0].frame_final_end > review_shots[1].frame_start
     transitions = [strip for strip in review_strips if strip.type == "GAMMA_CROSS"]
     assert len(transitions) == 1 and transitions[0].frame_final_duration == 2
-    sounds = sorted((strip for strip in review_strips if strip.type == "SOUND"), key=lambda strip: strip.frame_start)
-    assert len(sounds) == 2 and sounds[0].frame_final_end > sounds[1].frame_start
-    assert review_scene.animation_data and review_scene.animation_data.action
-    assert any("volume" in curve.data_path for curve in review_scene.animation_data.action.fcurves)
-    print("PASS JSON recipe order, trims, synchronized crossfade audio and separate review scene")
+    first_sound = next(strip for strip in first_shot_strips if strip.type == "SOUND")
+    second_sound = next(strip for strip in second_shot_strips if strip.type == "SOUND")
+    assert first_sound.frame_offset_start == 1 and first_sound.frame_offset_end == 1
+    assert first_shot_strips and review_shots[1].scene.animation_data.action
+    assert any("volume" in curve.data_path for curve in review_shots[1].scene.animation_data.action.fcurves)
+    print("PASS editable shot scenes, recipe trims, synced audio fades and crossfades")
     assert bpy.ops.muapi.export_film() == {"FINISHED"}
     bpy.context.window.scene = scene
     print("PASS JSON recipe order, separate review scene and MP4 export")
