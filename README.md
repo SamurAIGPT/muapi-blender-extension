@@ -48,6 +48,11 @@ restored from disk. **Refresh Parameters** fetches a new schema explicitly;
 loading cached parameters otherwise avoids discarding edits during background
 refreshes.
 
+Prompt fields support a local **Build Prompt** dialog for adding user-specified
+style, lighting, composition, camera, and material details. **Randomize Prompt
+Details** appends locally selected style, lighting, and composition descriptions.
+These helpers edit the quoted prompt field and do not make a separate model call.
+
 Use **Existing Presets** for the original eight text/image/multiview workflows,
 including when discovery is unavailable. Existing saved scene properties remain
 supported. Preset generation retains its original direct-submit behavior.

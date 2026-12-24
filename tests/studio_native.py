@@ -115,6 +115,16 @@ def studio_checks(addon, service):
         state.model_id = name
         assert bpy.ops.muapi.catalog_load() == {"FINISHED"}
         flush()
+        if lane == "IMAGE":
+            assert bpy.ops.muapi.prompt_builder(lane="IMAGE", field_name="prompt", base="A test chair",
+                                                style="studio photography", lighting="softbox light",
+                                                composition="centered", camera="three-quarter view",
+                                                materials="matte oak") == {"FINISHED"}
+            prompt_field = ui.state_for(scene, "IMAGE").fields.get("prompt")
+            assert "softbox light" in prompt_field.text and "matte oak" in prompt_field.text
+            before_random = prompt_field.text
+            assert bpy.ops.muapi.prompt_randomize(lane="IMAGE", field_name="prompt") == {"FINISHED"}
+            assert prompt_field.text != before_random
         if state.fields.get("prompt"):
             state.fields["prompt"].text = "Create a test asset"
         if state.fields.get("image_url"):

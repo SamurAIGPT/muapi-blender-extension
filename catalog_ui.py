@@ -689,6 +689,62 @@ class MUAPI_OT_SeedTextureWorkflow(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MUAPI_OT_PromptBuilder(bpy.types.Operator):
+    """Compose a richer prompt from explicit user-provided details."""
+    bl_idname = "muapi.prompt_builder"
+    bl_label = "Build Prompt"
+    lane: bpy.props.EnumProperty(items=[(key, key.replace("_", " ").title(), "") for key in STATE_NAMES])
+    field_name: bpy.props.StringProperty()
+    base: bpy.props.StringProperty(name="Prompt")
+    style: bpy.props.StringProperty(name="Visual style")
+    lighting: bpy.props.StringProperty(name="Lighting")
+    composition: bpy.props.StringProperty(name="Composition")
+    camera: bpy.props.StringProperty(name="Camera")
+    materials: bpy.props.StringProperty(name="Materials / surface")
+
+    def invoke(self, context, event):
+        state = state_for(context.scene, self.lane)
+        field = next((field for field in state.fields if field.name == self.field_name), None)
+        if not field:
+            self.report({"ERROR"}, "Load the model prompt field first")
+            return {"CANCELLED"}
+        self.base = field.text
+        return context.window_manager.invoke_props_dialog(self, width=520)
+
+    def draw(self, context):
+        for name in ("base", "style", "lighting", "composition", "camera", "materials"):
+            self.layout.prop(self, name)
+
+    def execute(self, context):
+        from .core.prompts import expand_prompt
+        state = state_for(context.scene, self.lane)
+        field = next((field for field in state.fields if field.name == self.field_name), None)
+        if not field or field.kind != "string":
+            self.report({"ERROR"}, "The target is no longer a text prompt field")
+            return {"CANCELLED"}
+        field.text = expand_prompt(self.base, style=self.style, lighting=self.lighting,
+                                   composition=self.composition, camera=self.camera, materials=self.materials)
+        return {"FINISHED"}
+
+
+class MUAPI_OT_PromptRandomize(bpy.types.Operator):
+    """Append a random, locally selected style, lighting and composition."""
+    bl_idname = "muapi.prompt_randomize"
+    bl_label = "Randomize Prompt Details"
+    lane: bpy.props.EnumProperty(items=[(key, key.replace("_", " ").title(), "") for key in STATE_NAMES])
+    field_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        from .core.prompts import randomize_prompt
+        state = state_for(context.scene, self.lane)
+        field = next((field for field in state.fields if field.name == self.field_name), None)
+        if not field or field.kind != "string":
+            self.report({"ERROR"}, "The target is no longer a text prompt field")
+            return {"CANCELLED"}
+        field.text = randomize_prompt(field.text)
+        return {"FINISHED"}
+
+
 def draw_catalog(layout, context):
     state = state_for(context.scene)
     service = controller()
@@ -746,6 +802,13 @@ def draw_catalog(layout, context):
                 action.media = "PLAYBLAST"
         elif field.kind == "files":
             column.prop(field, "text", text="Paths or URLs (JSON)")
+        elif field.kind == "string" and field.name in {"prompt", "prompt_text", "description", "positive_prompt"}:
+            column.prop(field, "text", text="")
+            row = column.row(align=True)
+            action = row.operator("muapi.prompt_builder", icon="TEXT")
+            action.lane, action.field_name = context.scene.muapi_props.active_tab, field.name
+            action = row.operator("muapi.prompt_randomize", icon="FILE_REFRESH")
+            action.lane, action.field_name = context.scene.muapi_props.active_tab, field.name
         else:
             column.prop(field, {"integer": "integer", "number": "number", "boolean": "boolean"}.get(field.kind, "text"), text="")
         prop = json.loads(field.schema_json)
@@ -765,4 +828,5 @@ def draw_catalog(layout, context):
 CLASSES = (MUAPI_CatalogModel, MUAPI_CatalogChoice, MUAPI_CatalogField, MUAPI_CatalogState,
            MUAPI_OT_CatalogRefresh, MUAPI_OT_CatalogBalance, MUAPI_OT_CatalogLoad,
            MUAPI_OT_CatalogEstimate, MUAPI_OT_CatalogGenerate, MUAPI_OT_ExportSelectedMesh,
-           MUAPI_OT_CaptureRenderInput, MUAPI_OT_SeedTextureWorkflow)
+           MUAPI_OT_CaptureRenderInput, MUAPI_OT_SeedTextureWorkflow,
+           MUAPI_OT_PromptBuilder, MUAPI_OT_PromptRandomize)

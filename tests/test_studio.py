@@ -5,12 +5,20 @@ from pathlib import Path
 
 from core.archive import resolve_model_archive
 from core.film import resolve_recipe
+from core.prompts import expand_prompt, randomize_prompt
 from core.media import model_lane, result_files, make_preview
 from core.runtime import Engine, Client
 from test_runtime import Service, wait_for
 
 
 class StudioTests(unittest.TestCase):
+    def test_prompt_builder_composes_details_and_randomization_is_reproducible(self):
+        built = expand_prompt("A chair", style="modern", lighting="soft daylight", composition="centered",
+                              camera="three-quarter", materials="oak")
+        self.assertEqual(built, "A chair. modern. soft daylight. centered. three-quarter. oak")
+        self.assertEqual(expand_prompt("A chair.", style="a chair"), "A chair")
+        self.assertEqual(randomize_prompt("A chair", seed=42), randomize_prompt("A chair", seed=42))
+
     def test_film_recipe_resolves_ordered_account_scoped_video_jobs(self):
         with tempfile.TemporaryDirectory() as directory:
             first, second = Path(directory) / "one.mp4", Path(directory) / "two.mp4"
