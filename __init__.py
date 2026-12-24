@@ -46,12 +46,6 @@ from .app import (
     MUAPI_PT_VSE_JobsPanel,
 )
 from .controllers.operators import (
-    MUAPI_OT_GenerateImage,
-    MUAPI_OT_GenerateVideo,
-    MUAPI_OT_GenerateAudio,
-    MUAPI_OT_RemoveBackground,
-    MUAPI_OT_UpscaleImage,
-    MUAPI_OT_FaceSwap,
     MUAPI_OT_Generate3DModel,
 )
 from .job_queue import JobManager, MUAPI_OT_ResumeJob, MUAPI_OT_PauseJob, MUAPI_OT_ImportJob, MUAPI_OT_OpenJobFolder
@@ -77,12 +71,6 @@ classes = CATALOG_CLASSES + STUDIO_CLASSES + (
     MUAPI_PT_VSE_MainPanel,
     MUAPI_PT_3D_JobsPanel,
     MUAPI_PT_VSE_JobsPanel,
-    MUAPI_OT_GenerateImage,
-    MUAPI_OT_GenerateVideo,
-    MUAPI_OT_GenerateAudio,
-    MUAPI_OT_RemoveBackground,
-    MUAPI_OT_UpscaleImage,
-    MUAPI_OT_FaceSwap,
     MUAPI_OT_Generate3DModel,
 )
 
