@@ -20,8 +20,8 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **Environment / 360 HDRI Lane**: Applying an existing equirectangular image result to the scene World shader is implemented. Live MuAPI catalog inspection found no model or schema promising HDRI, skybox, or equirectangular output, so dedicated generation remains blocked on a real backend contract.
 - **3D Mesh Edit & Gaussian Splat Support**: The real Seed3D 3.0 Mesh to Texture route is surfaced as a one-click catalog workflow for an exported selected GLB plus reference photos. Live catalog inspection found no geometry-edit or Gaussian-splat model/output contract; general geometry editing and `.splat`/point-cloud imports remain unsupported by MuAPI's current catalog.
 - **Blockout**: Turn a written scene description into a greybox 3D layout in the scene, with refine/rebuild support.
-- **Film Tasks**: Completed MuAPI video jobs can now be assembled in creation order in the VSE and exported to MP4. JSON shot recipes, automatic shot-scene creation, and a separate review-scene composition are still missing.
-- **Workflow Recipes**: Viewport/camera capture, render-to-video input preparation, saved-result reuse between lanes, and Seed3D mesh texturing are supported steps. A recipe runner that chains stages and manages their intermediate state is still missing.
+- **Film Tasks**: Completed MuAPI video jobs can be assembled in creation order, or selected and ordered from a validated JSON recipe, in the VSE and exported to MP4. A recipe can create a separate review scene. Automatic shot-scene creation and richer per-shot trimming/transitions remain missing.
+- **Workflow Recipes**: Viewport/camera capture, render-to-video input preparation, saved-result reuse between lanes, Seed3D mesh texturing, and JSON film shot assembly are supported. A general recipe runner that chains generation stages and manages their intermediate state is still missing.
 
 ## 3. Scene Application & Asset Management Gaps
 

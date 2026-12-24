@@ -18,6 +18,8 @@ class MUAPI_LibraryState(bpy.types.PropertyGroup):
     reuse_lane: bpy.props.EnumProperty(name="Send result to", items=[
         ("IMAGE", "Image", ""), ("VIDEO", "Video", ""), ("AUDIO", "Audio", ""),
         ("UTILITY", "Utility", ""), ("MODEL_3D", "3D", "")], default="IMAGE")
+    film_recipe: bpy.props.StringProperty(name="Film Recipe JSON", subtype="FILE_PATH")
+    film_review_scene: bpy.props.BoolProperty(name="Create Review Scene", default=False)
 
 
 class StudioController:
@@ -307,23 +309,50 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
     bl_label = "Assemble Videos in Folder"
     bl_options = {"REGISTER", "UNDO"}
     folder: bpy.props.StringProperty(default="")
+    recipe_file: bpy.props.StringProperty(subtype="FILE_PATH")
+    create_review_scene: bpy.props.BoolProperty(default=False)
 
     def execute(self, context):
         owner = manager()
         owner.studio.sync()
-        videos = []
-        for record in owner.engine.records.values():
-            if (record.get("scope") != owner.studio.scope or record.get("status") != "complete"
-                    or record.get("kind") != "video" or self.folder and record.get("folder", "Unsorted") != self.folder):
-                continue
-            for filename in record.get("downloaded_files", {}).values():
-                if file_kind(filename) == "video" and Path(filename).is_file():
-                    videos.append((record.get("created", 0), filename))
-        videos.sort(key=lambda item: (item[0], item[1]))
+        review_title = "MuAPI Film Review"
+        if self.recipe_file:
+            try:
+                import json
+                from .core.film import resolve_recipe
+                recipe = json.loads(Path(bpy.path.abspath(self.recipe_file)).read_text(encoding="utf-8"))
+                review_title, videos = resolve_recipe(recipe, owner.engine.records, owner.studio.scope)
+                videos = [(index, filename) for index, filename in enumerate(videos)]
+            except Exception as error:
+                self.report({"ERROR"}, f"Invalid film recipe: {error}")
+                return {"CANCELLED"}
+        else:
+            videos = []
+            for record in owner.engine.records.values():
+                if (record.get("scope") != owner.studio.scope or record.get("status") != "complete"
+                        or record.get("kind") != "video" or self.folder and record.get("folder", "Unsorted") != self.folder):
+                    continue
+                for filename in record.get("downloaded_files", {}).values():
+                    if file_kind(filename) == "video" and Path(filename).is_file():
+                        videos.append((record.get("created", 0), filename))
+            videos.sort(key=lambda item: (item[0], item[1]))
         if not videos:
             self.report({"ERROR"}, "No completed video results match this folder")
             return {"CANCELLED"}
-        scene = context.scene
+        source_scene = context.scene
+        scene = source_scene
+        if self.recipe_file and self.create_review_scene:
+            scene = bpy.data.scenes.new(review_title[:63])
+            for name in ("resolution_x", "resolution_y", "resolution_percentage", "fps", "fps_base", "engine"):
+                try:
+                    setattr(scene.render, name, getattr(source_scene.render, name))
+                except (AttributeError, TypeError):
+                    pass
+            scene.frame_start = source_scene.frame_start
+            scene.frame_end = source_scene.frame_end
+            scene.frame_current = source_scene.frame_current
+            if context.window:
+                context.window.scene = scene
         from .importers import (_vse_editable_strips, _fit_movie_strip_to_target,
                                 _schedule_fit_retry, _refresh_vse_for_scene)
         editor = scene.sequence_editor_create()
@@ -365,6 +394,10 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                     strips.remove(strip)
                 except (ReferenceError, RuntimeError):
                     pass
+            if scene != source_scene:
+                if context.window:
+                    context.window.scene = source_scene
+                bpy.data.scenes.remove(scene)
             self.report({"ERROR"}, f"Could not assemble film timeline: {error}")
             return {"CANCELLED"}
         self.report({"INFO"}, f"Assembled {len(videos)} video shot(s) starting at frame {scene.frame_current}")
@@ -396,7 +429,7 @@ class MUAPI_OT_ExportFilm(bpy.types.Operator):
         end = max(strip.frame_final_end for strip in strips) - 1
         output_dir = Path(get_output_dir())
         output_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         output = output_dir / f"muapi_film_{stamp}.mp4"
         try:
             render.filepath = str(output.with_suffix(""))
@@ -621,12 +654,16 @@ def draw_library(layout, context):
         return
     records = sorted(owner.engine.records.values(), key=lambda r: r["created"], reverse=True)
     layout.prop(state, "reuse_lane")
+    layout.prop(state, "film_recipe")
+    layout.prop(state, "film_review_scene")
     filters = layout.row(align=True)
     filters.prop(state, "folder_filter", text="Folder")
     filters.prop(state, "tag_filter", text="Tag")
     row = layout.row(align=True)
     assemble = row.operator("muapi.assemble_film", text="Assemble Folder Videos", icon="SEQUENCE")
     assemble.folder = state.folder_filter
+    assemble.recipe_file = bpy.path.abspath(state.film_recipe) if state.film_recipe else ""
+    assemble.create_review_scene = state.film_review_scene
     row.operator("muapi.export_film", icon="RENDER_ANIMATION")
     for record in records:
         tags = record.get("tags", [])

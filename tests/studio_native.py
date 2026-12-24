@@ -202,6 +202,9 @@ def studio_checks(addon, service):
     assert not scene.render.use_sequencer
     second_video_id = uuid.uuid4().hex
     second_video = copy.deepcopy(owner.engine.records[video["job_id"]])
+    second_movie = folder / "movie-second.mp4"
+    shutil.copy2(next(iter(second_video["downloaded_files"].values())), second_movie)
+    second_video["downloaded_files"] = {"output": str(second_movie)}
     second_video.update(job_id=second_video_id, label="Second film shot", created=second_video["created"] + 1)
     owner.engine.store.save(second_video)
     owner.engine.records[second_video_id] = second_video
@@ -214,6 +217,20 @@ def studio_checks(addon, service):
     assert scene.render.use_sequencer
     assert bpy.ops.muapi.export_film() == {"FINISHED"}
     print("PASS ordered VSE film assembly and MP4 export from saved MuAPI shots")
+    recipe_path = folder / "film_recipe.json"
+    recipe_path.write_text(json.dumps({"title": "Recipe Review", "shots": [
+        {"job_id": second_video_id}, {"job_id": video["job_id"]}]}), encoding="utf-8")
+    assert bpy.ops.muapi.assemble_film(recipe_file=str(recipe_path), create_review_scene=True) == {"FINISHED"}
+    review_scene = bpy.context.window.scene
+    assert review_scene != scene and review_scene.name.startswith("Recipe Review")
+    review_strips = review_scene.sequence_editor.strips if hasattr(review_scene.sequence_editor, "strips") else review_scene.sequence_editor.sequences
+    review_movies = sorted((strip for strip in review_strips if strip.type == "MOVIE"), key=lambda strip: strip.frame_start)
+    assert len(review_movies) == 2 and review_movies[0].filepath.endswith("movie-second.mp4")
+    assert review_movies[1].filepath.endswith("result_00.mp4")
+    assert review_movies[0].frame_final_end == review_movies[1].frame_start
+    assert bpy.ops.muapi.export_film() == {"FINISHED"}
+    bpy.context.window.scene = scene
+    print("PASS JSON recipe order, separate review scene and MP4 export")
     audio = generate("AUDIO", "studio-audio", {"audio": {"url": service.url + "/sound.wav"}})
     assert bpy.ops.muapi.import_media(job_id=audio["job_id"], frame=45) == {"FINISHED"}
     assert any(s.type == "SOUND" and s.frame_start == 45 for s in strips)

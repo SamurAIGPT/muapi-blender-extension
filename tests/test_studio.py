@@ -4,12 +4,31 @@ import zipfile
 from pathlib import Path
 
 from core.archive import resolve_model_archive
+from core.film import resolve_recipe
 from core.media import model_lane, result_files, make_preview
 from core.runtime import Engine, Client
 from test_runtime import Service, wait_for
 
 
 class StudioTests(unittest.TestCase):
+    def test_film_recipe_resolves_ordered_account_scoped_video_jobs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "one.mp4", Path(directory) / "two.mp4"
+            first.write_bytes(b"one")
+            second.write_bytes(b"two")
+            records = {
+                "a": {"job_id": "a", "request_id": "ra", "scope": "account", "status": "complete",
+                      "kind": "video", "downloaded_files": {"out": str(first)}},
+                "b": {"job_id": "b", "request_id": "rb", "scope": "account", "status": "complete",
+                      "kind": "video", "downloaded_files": {"out": str(second)}},
+            }
+            title, shots = resolve_recipe({"title": "Product Reel", "shots": [
+                {"job_id": "b"}, {"request_id": "ra"}]}, records, "account")
+            self.assertEqual(title, "Product Reel")
+            self.assertEqual(shots, [str(second), str(first)])
+            with self.assertRaisesRegex(ValueError, "active account"):
+                resolve_recipe({"shots": [{"job_id": "a"}]}, records, "different")
+
     def test_model_zip_extracts_obj_and_sidecars_with_safe_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / "model.zip"
