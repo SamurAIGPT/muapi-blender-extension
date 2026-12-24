@@ -52,16 +52,21 @@ class StudioTests(unittest.TestCase):
             }
             title, shots = resolve_recipe({"title": "Product Reel", "shots": [
                 {"job_id": "b", "trim_start": 12, "trim_end": 8},
-                {"request_id": "ra", "transition_in": {"type": "GAMMA_CROSS", "frames": 12}}]}, records, "account")
+                {"request_id": "ra", "transition_in": {"type": "WIPE", "frames": 12,
+                    "direction": "IN", "angle": 0.5, "blur_width": 0.1, "transition_type": "IRIS"}}]}, records, "account")
             self.assertEqual(title, "Product Reel")
             self.assertEqual(shots, [{"path": str(second), "trim_start": 12, "trim_end": 8, "transition_in": None},
                                      {"path": str(first), "trim_start": 0, "trim_end": 0,
-                                      "transition_in": {"type": "GAMMA_CROSS", "frames": 12}}])
+                                      "transition_in": {"type": "WIPE", "frames": 12, "direction": "IN",
+                                          "angle": 0.5, "blur_width": 0.1, "transition_type": "IRIS"}}])
             with self.assertRaisesRegex(ValueError, "invalid trim_start"):
                 resolve_recipe({"shots": [{"job_id": "a", "trim_start": -1}]}, records, "account")
-            with self.assertRaisesRegex(ValueError, "CROSS or GAMMA_CROSS"):
+            with self.assertRaisesRegex(ValueError, "CROSS, GAMMA_CROSS, or WIPE"):
                 resolve_recipe({"shots": [{"job_id": "a"},
-                    {"job_id": "b", "transition_in": {"type": "WIPE", "frames": 8}}]}, records, "account")
+                    {"job_id": "b", "transition_in": {"type": "FADE", "frames": 8}}]}, records, "account")
+            with self.assertRaisesRegex(ValueError, "WIPE angle"):
+                resolve_recipe({"shots": [{"job_id": "a"},
+                    {"job_id": "b", "transition_in": {"type": "WIPE", "frames": 8, "angle": 2}}]}, records, "account")
             with self.assertRaisesRegex(ValueError, "active account"):
                 resolve_recipe({"shots": [{"job_id": "a"}]}, records, "different")
 

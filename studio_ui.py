@@ -415,6 +415,11 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                                                               channel=2, frame_start=1)
                         source_sound.frame_offset_start = trim_start
                         source_sound.frame_offset_end = trim_end
+                        # Scene strips do not reliably expose nested sequencer
+                        # audio to the master mix. Keep the per-shot source
+                        # available in its scene and mix its active counterpart
+                        # directly in the master review timeline.
+                        source_sound.mute = True
                         if source_sound.frame_duration <= 1:
                             child_strips.remove(source_sound)
                             source_sound = None
@@ -453,26 +458,31 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                 if not shot_scene and not _fit_movie_strip_to_target(scene, movie, None, None):
                     _schedule_fit_retry(scene, movie, None, None)
                 sound = None
-                if not shot_scene:
-                    try:
-                        sound = strips.new_sound(name=name + " audio", filepath=filename,
-                                                 channel=free_channel(), frame_start=shot_start)
-                        created.append(sound)
-                        sound.frame_offset_start = trim_start
-                        sound.frame_offset_end = trim_end
-                        if sound.frame_duration <= 1:
-                            strips.remove(sound)
-                            created.remove(sound)
-                        elif sound.frame_final_end != movie.frame_final_end:
-                            sound.frame_final_end = movie.frame_final_end
-                    except RuntimeError:
-                        pass
+                try:
+                    sound = strips.new_sound(name=name + " audio", filepath=filename,
+                                             channel=free_channel(), frame_start=shot_start)
+                    created.append(sound)
+                    sound.frame_offset_start = trim_start
+                    sound.frame_offset_end = trim_end
+                    if sound.frame_duration <= 1:
+                        strips.remove(sound)
+                        created.remove(sound)
+                        sound = None
+                    elif sound.frame_final_end != movie.frame_final_end:
+                        sound.frame_final_end = movie.frame_final_end
+                except RuntimeError:
+                    sound = None
                 if transition_frames:
-                    effect = strips.new_effect(name=f"MuAPI Crossfade {number - 1:02d}-{number:02d}",
+                    effect = strips.new_effect(name=f"MuAPI {transition['type']} {number - 1:02d}-{number:02d}",
                         type=transition["type"], channel=free_channel(),
                         frame_start=shot_start, frame_end=frame,
                         seq1=previous_movie, seq2=movie)
                     created.append(effect)
+                    if transition["type"] == "WIPE":
+                        effect.direction = transition["direction"]
+                        effect.angle = transition["angle"]
+                        effect.blur_width = transition["blur_width"]
+                        effect.transition_type = transition["transition_type"]
                     if sound is not None and previous_sound is not None:
                         previous_sound.volume = 1.0
                         previous_sound.keyframe_insert(data_path="volume", frame=shot_start)
@@ -528,7 +538,7 @@ class MUAPI_OT_ExportFilm(bpy.types.Operator):
             self.report({"ERROR"}, "The Video Sequencer has no strips to export")
             return {"CANCELLED"}
         old = (render.filepath, render.image_settings.file_format, render.ffmpeg.format,
-               render.ffmpeg.codec, render.use_sequencer, scene.frame_start, scene.frame_end,
+               render.ffmpeg.codec, render.ffmpeg.audio_codec, render.use_sequencer, scene.frame_start, scene.frame_end,
                scene.frame_current)
         start = min(strip.frame_final_start for strip in strips)
         end = max(strip.frame_final_end for strip in strips) - 1
@@ -541,6 +551,7 @@ class MUAPI_OT_ExportFilm(bpy.types.Operator):
             render.image_settings.file_format = "FFMPEG"
             render.ffmpeg.format = "MPEG4"
             render.ffmpeg.codec = "H264"
+            render.ffmpeg.audio_codec = "AAC"
             render.use_sequencer = True
             scene.frame_start, scene.frame_end = start, end
             result = bpy.ops.render.render(animation=True, scene=scene.name)
@@ -555,7 +566,8 @@ class MUAPI_OT_ExportFilm(bpy.types.Operator):
             return {"CANCELLED"}
         finally:
             (render.filepath, render.image_settings.file_format, render.ffmpeg.format,
-             render.ffmpeg.codec, render.use_sequencer, scene.frame_start, scene.frame_end, old_frame) = old
+             render.ffmpeg.codec, render.ffmpeg.audio_codec, render.use_sequencer,
+             scene.frame_start, scene.frame_end, old_frame) = old
             scene.frame_set(old_frame)
         self.report({"INFO"}, f"Exported film to {output}")
         return {"FINISHED"}

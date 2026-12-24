@@ -230,7 +230,8 @@ def studio_checks(addon, service):
     recipe_path = folder / "film_recipe.json"
     recipe_path.write_text(json.dumps({"title": "Recipe Review", "shots": [
         {"job_id": second_video_id, "trim_start": 1, "trim_end": 1},
-        {"job_id": video["job_id"], "transition_in": {"type": "GAMMA_CROSS", "frames": 2}}]}), encoding="utf-8")
+        {"job_id": video["job_id"], "transition_in": {"type": "WIPE", "frames": 2,
+            "direction": "IN", "angle": 0.4, "blur_width": 0.15, "transition_type": "IRIS"}}]}), encoding="utf-8")
     assert bpy.ops.muapi.assemble_film(recipe_file=str(recipe_path), create_review_scene=True,
                                        create_shot_scenes=True) == {"FINISHED"}
     review_scene = bpy.context.window.scene
@@ -247,15 +248,31 @@ def studio_checks(addon, service):
     second_shot_strips = second_editor.strips if hasattr(second_editor, "strips") else second_editor.sequences
     assert next(strip for strip in second_shot_strips if strip.type == "MOVIE").filepath.endswith("result_00.mp4")
     assert review_shots[0].frame_final_end > review_shots[1].frame_start
-    transitions = [strip for strip in review_strips if strip.type == "GAMMA_CROSS"]
+    transitions = [strip for strip in review_strips if strip.type == "WIPE"]
     assert len(transitions) == 1 and transitions[0].frame_final_duration == 2
+    assert transitions[0].direction == "IN" and abs(transitions[0].angle - 0.4) < 1e-5
+    assert abs(transitions[0].blur_width - 0.15) < 1e-5 and transitions[0].transition_type == "IRIS"
     first_sound = next(strip for strip in first_shot_strips if strip.type == "SOUND")
     second_sound = next(strip for strip in second_shot_strips if strip.type == "SOUND")
     assert first_sound.frame_offset_start == 1 and first_sound.frame_offset_end == 1
+    assert first_sound.mute and second_sound.mute
+    master_sounds = [strip for strip in review_strips if strip.type == "SOUND"]
+    assert len(master_sounds) == 2
+    assert review_scene.animation_data and any(
+        "volume" in curve.data_path for curve in review_scene.animation_data.action.fcurves)
     assert first_shot_strips and review_shots[1].scene.animation_data.action
     assert any("volume" in curve.data_path for curve in review_shots[1].scene.animation_data.action.fcurves)
-    print("PASS editable shot scenes, recipe trims, synced audio fades and crossfades")
+    print("PASS editable shot scenes, recipe trims, synced audio fades and configured wipe")
+    old_audio_codec = review_scene.render.ffmpeg.audio_codec
+    films_before_export = set(Path(prefs.output_dir).glob("muapi_film_*.mp4"))
     assert bpy.ops.muapi.export_film() == {"FINISHED"}
+    assert review_scene.render.ffmpeg.audio_codec == old_audio_codec
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        exported_film = next(iter(set(Path(prefs.output_dir).glob("muapi_film_*.mp4")) - films_before_export))
+        probe = subprocess.run([ffprobe, "-v", "error", "-show_entries", "stream=codec_type",
+                                "-of", "csv=p=0", str(exported_film)], **flags)
+        assert "audio" in probe.stdout.decode("utf-8").splitlines(), "Shot-scene film export lost its source audio"
     bpy.context.window.scene = scene
     print("PASS JSON recipe order, separate review scene and MP4 export")
     blockout_path = folder / "blockout.json"
