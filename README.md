@@ -145,6 +145,8 @@ For compatible catalog inputs, **Render Camera Still** renders the active camera
 
 For a camera move with authored waypoints, use **Use Camera Path JSON** beside a video input. Camera path files use world-space locations and targets, with frame offsets starting at 0 and ending at `frames - 1`:
 
+The **Camera Path Editor** in the same input section records the active camera and selected object's center at the current frame. Set the duration, adjust waypoint positions, targets, and interpolation in Blender, then export a validated JSON file for application and playblast capture.
+
 ```json
 {
   "version": 1,

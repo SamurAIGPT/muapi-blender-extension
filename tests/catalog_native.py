@@ -190,4 +190,17 @@ def catalog_checks(addon, service, scene, image):
     assert result == {"FINISHED"}, result
     assert scene.camera.name == "MuAPI Camera Path" and scene.frame_end == 2
     assert Path(state.fields["video_url"].filepath).is_file()
-    print("PASS authored JSON camera waypoints and media handoff")
+    editor = scene.muapi_camera_path
+    editor.name, editor.frames = "Native editor path", 2
+    editor.waypoints.clear()
+    scene.frame_set(1)
+    assert bpy.ops.muapi.add_camera_waypoint() == {"FINISHED"}
+    scene.frame_set(2)
+    scene.camera.location.x += 1
+    assert bpy.ops.muapi.add_camera_waypoint() == {"FINISHED"}
+    assert len(editor.waypoints) == 2 and [point.frame for point in editor.waypoints] == [0, 1]
+    with tempfile.TemporaryDirectory() as directory:
+        exported_path = Path(directory) / "authored.json"
+        result = bpy.ops.muapi.export_camera_waypoints("EXEC_DEFAULT", filepath=str(exported_path))
+        assert result == {"FINISHED"} and json.loads(exported_path.read_text(encoding="utf-8"))["name"] == editor.name
+    print("PASS authored JSON camera waypoints, in-Blender editor and media handoff")

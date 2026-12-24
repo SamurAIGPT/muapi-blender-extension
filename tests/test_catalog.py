@@ -133,6 +133,7 @@ class CatalogTests(unittest.TestCase):
             BoolProperty=lambda **kw: None,
             IntProperty=lambda **kw: None,
             FloatProperty=lambda **kw: None,
+            FloatVectorProperty=lambda **kw: None,
             EnumProperty=lambda **kw: None,
             CollectionProperty=lambda **kw: None,
             PointerProperty=lambda **kw: None,

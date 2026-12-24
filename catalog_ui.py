@@ -71,6 +71,106 @@ class MUAPI_CatalogState(bpy.types.PropertyGroup):
     message: bpy.props.StringProperty(options={"SKIP_SAVE"})
 
 
+class MUAPI_CameraWaypoint(bpy.types.PropertyGroup):
+    frame: bpy.props.IntProperty(name="Frame Offset", min=0, max=1199)
+    location: bpy.props.FloatVectorProperty(name="Camera", size=3, subtype="TRANSLATION")
+    target: bpy.props.FloatVectorProperty(name="Target", size=3, subtype="TRANSLATION")
+    interpolation: bpy.props.EnumProperty(items=[("BEZIER", "Bezier", "Smooth camera movement"),
+        ("LINEAR", "Linear", "Constant speed between points"), ("CONSTANT", "Constant", "Hold until the next point")], default="BEZIER")
+
+
+class MUAPI_CameraPathState(bpy.types.PropertyGroup):
+    name: bpy.props.StringProperty(name="Path Name", default="Camera Path")
+    frames: bpy.props.IntProperty(name="Duration (frames)", default=48, min=2, max=1200)
+    waypoints: bpy.props.CollectionProperty(type=MUAPI_CameraWaypoint)
+    active_index: bpy.props.IntProperty(default=0)
+
+
+class MUAPI_OT_AddCameraWaypoint(bpy.types.Operator):
+    bl_idname = "muapi.add_camera_waypoint"
+    bl_label = "Add Current Camera Waypoint"
+    bl_description = "Record the active camera and its view target at the current frame"
+
+    def execute(self, context):
+        from mathutils import Vector
+        scene = context.scene
+        state = scene.muapi_camera_path
+        camera = scene.camera
+        if not camera:
+            self.report({"ERROR"}, "Set an active camera before recording a waypoint")
+            return {"CANCELLED"}
+        offset = scene.frame_current - scene.frame_start
+        if offset < 0 or offset >= state.frames:
+            self.report({"ERROR"}, "Current frame is outside the camera path duration")
+            return {"CANCELLED"}
+        target_object = context.active_object
+        if target_object and target_object is not camera:
+            bounds = [target_object.matrix_world @ Vector(point) for point in target_object.bound_box]
+            target = sum(bounds, Vector()) / len(bounds)
+        else:
+            target = camera.matrix_world.translation + camera.matrix_world.to_quaternion() @ Vector((0, 0, -10))
+        point = next((item for item in state.waypoints if item.frame == offset), None)
+        if point is None:
+            point = state.waypoints.add()
+        point.frame = offset
+        point.location = camera.matrix_world.translation
+        point.target = target
+        ordered = sorted((item.frame, item.location[:], item.target[:], item.interpolation) for item in state.waypoints)
+        state.waypoints.clear()
+        for frame, location, target, interpolation in ordered:
+            item = state.waypoints.add()
+            item.frame, item.location, item.target, item.interpolation = frame, location, target, interpolation
+        state.active_index = next((index for index, item in enumerate(state.waypoints) if item.frame == offset), 0)
+        self.report({"INFO"}, f"Recorded camera waypoint at path frame {offset}")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_RemoveCameraWaypoint(bpy.types.Operator):
+    bl_idname = "muapi.remove_camera_waypoint"
+    bl_label = "Remove Camera Waypoint"
+
+    def execute(self, context):
+        state = context.scene.muapi_camera_path
+        if not state.waypoints:
+            return {"CANCELLED"}
+        state.waypoints.remove(min(state.active_index, len(state.waypoints) - 1))
+        state.active_index = min(state.active_index, max(0, len(state.waypoints) - 1))
+        return {"FINISHED"}
+
+
+class MUAPI_OT_ExportCameraWaypoints(bpy.types.Operator):
+    bl_idname = "muapi.export_camera_waypoints"
+    bl_label = "Export Camera Path JSON"
+    bl_options = {"REGISTER"}
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        import json
+        from .core.camera_path import validate_camera_path
+        state = context.scene.muapi_camera_path
+        recipe = {"version": 1, "name": state.name, "frames": state.frames, "keyframes": [
+            {"frame": item.frame, "location": list(item.location), "target": list(item.target),
+             "interpolation": item.interpolation} for item in state.waypoints]}
+        try:
+            recipe = validate_camera_path(recipe)
+            destination = Path(bpy.path.abspath(self.filepath)).expanduser().resolve()
+            if destination.suffix.lower() != ".json":
+                destination = destination.with_suffix(".json")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps({"version": 1, "name": state.name, "frames": state.frames,
+                "keyframes": recipe["keyframes"]}, indent=2) + "\n", encoding="utf-8")
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not export camera path: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Exported {len(state.waypoints)} camera waypoints to {destination.name}")
+        return {"FINISHED"}
+
+
 def fill_form(scene, model, scope, cached=False, lane=None):
     descriptors = fields_for(model)
     state = state_for(scene, lane)
@@ -1008,6 +1108,22 @@ def draw_catalog(layout, context):
                 action.field_name = field.name
                 action = column.operator("muapi.apply_camera_path_recipe", text="Use Camera Path JSON", icon="FILE_FOLDER")
                 action.field_name = field.name
+                path_state = context.scene.muapi_camera_path
+                path_box = column.box()
+                path_box.label(text="Camera Path Editor", icon="CAMERA_DATA")
+                path_box.prop(path_state, "name")
+                path_box.prop(path_state, "frames")
+                row = path_box.row(align=True)
+                row.operator("muapi.add_camera_waypoint", icon="ADD")
+                row.operator("muapi.remove_camera_waypoint", icon="REMOVE")
+                for index, point in enumerate(path_state.waypoints):
+                    point_box = path_box.box()
+                    point_box.label(text=f"Waypoint {index + 1} · frame {point.frame}")
+                    point_box.prop(point, "frame")
+                    point_box.prop(point, "location")
+                    point_box.prop(point, "target")
+                    point_box.prop(point, "interpolation")
+                export = path_box.operator("muapi.export_camera_waypoints", icon="EXPORT")
         elif field.kind == "files":
             column.prop(field, "text", text="Paths or URLs (JSON)")
         elif field.kind == "string" and field.name in {"prompt", "prompt_text", "description", "positive_prompt"}:
@@ -1034,6 +1150,8 @@ def draw_catalog(layout, context):
 
 
 CLASSES = (MUAPI_CatalogModel, MUAPI_CatalogChoice, MUAPI_CatalogField, MUAPI_CatalogState,
+           MUAPI_CameraWaypoint, MUAPI_CameraPathState, MUAPI_OT_AddCameraWaypoint,
+           MUAPI_OT_RemoveCameraWaypoint, MUAPI_OT_ExportCameraWaypoints,
            MUAPI_OT_CatalogRefresh, MUAPI_OT_CatalogBalance, MUAPI_OT_CatalogLoad,
            MUAPI_OT_CatalogEstimate, MUAPI_OT_CatalogGenerate, MUAPI_OT_ExportSelectedMesh,
            MUAPI_OT_CaptureRenderInput, MUAPI_OT_PlanOrbitCamera, MUAPI_OT_ApplyCameraPathRecipe,

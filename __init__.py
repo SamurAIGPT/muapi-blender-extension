@@ -36,7 +36,8 @@ if "JobManager" in locals():
         if _mod is not None:
             importlib.reload(_mod)
 
-from .catalog_ui import CLASSES as CATALOG_CLASSES, MUAPI_CatalogState, STATE_NAMES
+from .catalog_ui import (CLASSES as CATALOG_CLASSES, MUAPI_CameraPathState,
+                         MUAPI_CatalogState, STATE_NAMES)
 from .studio_ui import CLASSES as STUDIO_CLASSES, MUAPI_LibraryState
 
 from .preferences import (MUAPI_OT_OpenOutputFolder, MUAPI_OT_OAuthLogin,
@@ -87,6 +88,7 @@ def register() -> None:
     bpy.types.Scene.muapi_props = bpy.props.PointerProperty(type=MuapiSceneProperties)
     for name in STATE_NAMES.values():
         setattr(bpy.types.Scene, name, bpy.props.PointerProperty(type=MUAPI_CatalogState))
+    bpy.types.Scene.muapi_camera_path = bpy.props.PointerProperty(type=MUAPI_CameraPathState)
     bpy.types.Scene.muapi_library = bpy.props.PointerProperty(type=MUAPI_LibraryState)
     bpy.app.handlers.load_pre.append(_file_loading)
     try:
@@ -106,6 +108,8 @@ def unregister() -> None:
     for name in STATE_NAMES.values():
         if hasattr(bpy.types.Scene, name):
             delattr(bpy.types.Scene, name)
+    if hasattr(bpy.types.Scene, "muapi_camera_path"):
+        del bpy.types.Scene.muapi_camera_path
     if hasattr(bpy.types.Scene, "muapi_library"):
         del bpy.types.Scene.muapi_library
     for cls in reversed(classes):
