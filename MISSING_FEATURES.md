@@ -32,7 +32,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **Legacy Generation Cleanup**: Unused hard-coded image/video/audio/utility operators and their controller exports are removed. These workflows continue through the live catalog and Studio; the legacy 3D fallback remains available for older scene files.
 
 ## 5. Automation & Local MCP Server
-- **Local Blender MCP Server**: Implemented as a token-protected loopback HTTP MCP endpoint. It exposes scene, jobs, and cached catalog inspection plus quote-then-explicit-approval generation through the shared Studio catalog and durable `Engine`. Interoperability with external MCP clients has not yet been checked.
+- **Local Blender MCP Server**: Implemented as a token-protected, origin-checked loopback Streamable HTTP MCP endpoint using protocol `2025-03-26`. It supports initialize, notifications, batch messages, tool discovery, and scene/jobs/catalog inspection plus quote-then-explicit-approval generation through the shared Studio catalog and durable `Engine`. The official MCP Python client is exercised in CI; interoperability with other named client applications still needs user-facing setup checks.
 - **Headless CLI Entry Point**: Implemented in `scripts/muapi_command.py` for scene/job/model inspection, estimates, approved generation, and JSON workflow recipes with a required USD quote ceiling. It requires an enabled extension and saved Studio form in the selected Blender profile.
 
 ## 6. Distribution, CI & Compatibility Tooling

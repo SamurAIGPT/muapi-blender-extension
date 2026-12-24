@@ -20,6 +20,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - name: Install MCP client test dependency
+        run: python -m pip install -r requirements-mcp-test.txt
       - name: Set up Blender
         uses: bradyajohnston/setup-blender@v5
         with:

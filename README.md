@@ -26,7 +26,7 @@ Preferences also support **Browser Sign-In** through MuAPI's public OAuth PKCE f
 
 ### Local MCP server
 
-Enable **Local MCP Server** in the extension preferences to expose Blender to a local MCP client. The server binds only to `127.0.0.1`; reveal and copy the bearer token, then configure the client to send it as `Authorization: Bearer <token>` to the shown `/mcp` URL. Rotate the token to invalidate existing clients. The tools can inspect the active scene, jobs, and cached live catalog. Generation uses the loaded Studio model and inputs: request a quote, read the quote and expiry, then call `approve_generation` with that `quote_id` and the exact `APPROVE` value. No generation is submitted by the quote step.
+Enable **Local MCP Server** in the extension preferences to expose Blender to a local MCP client. The server uses sessionless Streamable HTTP (MCP protocol `2025-03-26`) and binds only to `127.0.0.1`; reveal and copy the bearer token, then configure the client to send it as `Authorization: Bearer <token>` to the shown `/mcp` URL. Rotate the token to invalidate existing clients. The tools can inspect the active scene, jobs, and cached live catalog. Generation uses the loaded Studio model and inputs: request a quote, read the quote and expiry, then call `approve_generation` with that `quote_id` and the exact `APPROVE` value. No generation is submitted by the quote step. CI checks the connection lifecycle and tool flow with the official MCP Python Streamable HTTP client; the server still requires Blender to be running with the extension enabled.
 
 ### Headless commands
 

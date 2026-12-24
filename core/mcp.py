@@ -4,10 +4,27 @@ import http.server
 import json
 import queue
 import threading
+from urllib.parse import urlsplit
 
 
 MAX_BODY = 64 * 1024
 PROTOCOL_VERSION = "2025-03-26"
+
+
+class MCPError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _valid_origin(value):
+    if not value:
+        return True
+    try:
+        host = (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"localhost", "127.0.0.1", "::1"}
 
 
 class LocalMCPServer:
@@ -39,31 +56,76 @@ class LocalMCPServer:
                 if self.path != "/mcp":
                     self._send(404, {"error": "not found"})
                     return
+                if not _valid_origin(self.headers.get("Origin")):
+                    self._send(403, {"error": "origin not allowed"})
+                    return
                 authorization = self.headers.get("Authorization", "")
                 if not hmac.compare_digest(authorization, "Bearer " + bridge.token):
                     self._send(401, {"error": "unauthorized"})
+                    return
+                accept = self.headers.get("Accept", "")
+                accepted = {item.split(";", 1)[0].strip().lower() for item in accept.split(",")}
+                if not {"application/json", "text/event-stream"}.issubset(accepted):
+                    self._send(406, {"error": "MCP clients must accept application/json and text/event-stream"})
+                    return
+                if self.headers.get_content_type().lower() != "application/json":
+                    self._send(415, {"error": "MCP requests must use application/json"})
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                     if length <= 0 or length > MAX_BODY:
                         raise ValueError("invalid request size")
                     request = json.loads(self.rfile.read(length))
-                    if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+                    if isinstance(request, list):
+                        if not request:
+                            raise ValueError("empty JSON-RPC batch")
+                        messages = request
+                        is_batch = True
+                    else:
+                        messages = [request]
+                        is_batch = False
+                    if any(not isinstance(message, dict) or message.get("jsonrpc") != "2.0"
+                           or not isinstance(message.get("method"), str) for message in messages):
                         raise ValueError("invalid JSON-RPC request")
                 except (ValueError, TypeError, json.JSONDecodeError):
                     self._send(400, {"error": "invalid request"})
                     return
-                if "id" not in request:
-                    self._send(202, {})
+                protocol = self.headers.get("MCP-Protocol-Version")
+                if protocol and protocol != PROTOCOL_VERSION:
+                    self._send(400, {"error": "unsupported MCP protocol version"})
                     return
-                completed = threading.Event()
-                result = {}
-                bridge.requests.put((request, completed, result))
-                if not completed.wait(30):
-                    self._send(504, {"jsonrpc": "2.0", "id": request["id"],
-                                     "error": {"code": -32000, "message": "Blender did not answer in time"}})
+                requests = [message for message in messages if "id" in message]
+                if not requests:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
                     return
-                self._send(200, result["response"])
+                responses = []
+                for request in requests:
+                    completed = threading.Event()
+                    result = {}
+                    bridge.requests.put((request, completed, result))
+                    if not completed.wait(30):
+                        self._send(504, {"jsonrpc": "2.0", "id": request["id"],
+                                         "error": {"code": -32000, "message": "Blender did not answer in time"}})
+                        return
+                    responses.append(result["response"])
+                self._send(200, responses if is_batch else responses[0])
+
+            def do_GET(self):
+                if not _valid_origin(self.headers.get("Origin")):
+                    self.send_error(403, "origin not allowed")
+                    return
+                self.send_error(405, "MCP server does not provide a server-sent event stream")
+
+            def do_DELETE(self):
+                if not _valid_origin(self.headers.get("Origin")):
+                    self.send_error(403, "origin not allowed")
+                    return
+                self.send_error(405, "MCP sessions are not used by this server")
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
         self.httpd.daemon_threads = True
@@ -87,6 +149,8 @@ class LocalMCPServer:
         response = {"jsonrpc": "2.0", "id": request.get("id")}
         try:
             response["result"] = self._dispatch(request.get("method"), request.get("params") or {})
+        except MCPError as error:
+            response["error"] = {"code": error.code, "message": str(error)}
         except Exception as error:
             response["error"] = {"code": -32603, "message": str(error)[:500]}
         result["response"] = response
@@ -105,10 +169,17 @@ class LocalMCPServer:
         if method == "tools/list":
             return {"tools": TOOLS}
         if method != "tools/call":
-            raise ValueError("Unsupported MCP method")
+            raise MCPError(-32601, "Method not found")
+        if not isinstance(params, dict):
+            raise MCPError(-32602, "Invalid params")
         name = params.get("name")
         args = params.get("arguments") or {}
-        content = self._tool(name, args)
+        if not isinstance(name, str) or not isinstance(args, dict):
+            raise MCPError(-32602, "Invalid params")
+        try:
+            content = self._tool(name, args)
+        except Exception as error:
+            return {"content": [{"type": "text", "text": str(error)[:500]}], "isError": True}
         return {"content": [{"type": "text", "text": json.dumps(content, ensure_ascii=False)}],
                 "isError": False}
 
