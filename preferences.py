@@ -1,7 +1,76 @@
 import os
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 import bpy
 
 _addon_package = __package__
+_oauth_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="muapi-oauth")
+
+
+class MUAPI_OT_OAuthLogin(bpy.types.Operator):
+    bl_idname = "muapi.oauth_login"
+    bl_label = "Sign In with MuAPI"
+    bl_description = "Open the MuAPI authorization page using OAuth PKCE"
+
+    def execute(self, context):
+        from .core.oauth import LoopbackOAuth
+        prefs = context.preferences.addons[_addon_package].preferences
+        if not context.window:
+            self.report({"ERROR"}, "Browser sign-in needs an active Blender window")
+            return {"CANCELLED"}
+        self._flow = LoopbackOAuth(prefs.oauth_authorize_url)
+        self._future = _oauth_executor.submit(self._flow.authorize, prefs.server_url.strip().rstrip("/"), "MuAPI Blender")
+        self._window_manager = context.window_manager
+        self._timer = self._window_manager.event_timer_add(0.5, window=context.window)
+        self._window_manager.modal_handler_add(self)
+        self.report({"INFO"}, "Complete MuAPI sign-in in your browser")
+        return {"RUNNING_MODAL"}
+
+    def _finish(self):
+        if getattr(self, "_timer", None):
+            self._window_manager.event_timer_remove(self._timer)
+            self._timer = None
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            self._flow.cancel()
+            self._future.cancel()
+            self._finish()
+            self.report({"INFO"}, "MuAPI sign-in cancelled")
+            return {"CANCELLED"}
+        if event.type != "TIMER" or not self._future.done():
+            return {"PASS_THROUGH"}
+        self._finish()
+        try:
+            tokens = self._future.result()
+            prefs = context.preferences.addons[_addon_package].preferences
+            prefs.oauth_client_id = tokens["client_id"]
+            prefs.oauth_access_token = tokens["access_token"]
+            prefs.oauth_refresh_token = tokens["refresh_token"]
+            prefs.oauth_expires_at = time.time() + int(tokens.get("expires_in", 3600))
+            prefs.oauth_scope_identity = uuid.uuid4().hex
+            prefs.auth_mode = "OAUTH"
+        except Exception as error:
+            self.report({"ERROR"}, f"MuAPI sign-in failed: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "MuAPI account connected")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_OAuthLogout(bpy.types.Operator):
+    bl_idname = "muapi.oauth_logout"
+    bl_label = "Sign Out of MuAPI"
+
+    def execute(self, context):
+        prefs = context.preferences.addons[_addon_package].preferences
+        prefs.oauth_access_token = ""
+        prefs.oauth_refresh_token = ""
+        prefs.oauth_client_id = ""
+        prefs.oauth_scope_identity = ""
+        prefs.oauth_expires_at = 0
+        prefs.auth_mode = "API_KEY"
+        return {"FINISHED"}
 
 
 class MUAPI_OT_OpenOutputFolder(bpy.types.Operator):
@@ -38,6 +107,16 @@ class MuapiPreferences(bpy.types.AddonPreferences):
         default="",
     )
 
+    auth_mode: bpy.props.EnumProperty(name="Authentication", items=[
+        ("API_KEY", "API Key", "Use the API key below or MUAPI_KEY environment variable"),
+        ("OAUTH", "Browser Sign-In", "Use a MuAPI account token obtained through OAuth PKCE")], default="API_KEY")
+    oauth_authorize_url: bpy.props.StringProperty(name="Authorization Page", default="https://muapi.ai/oauth/authorize")
+    oauth_client_id: bpy.props.StringProperty(options={"HIDDEN"}, default="")
+    oauth_access_token: bpy.props.StringProperty(options={"HIDDEN"}, default="")
+    oauth_refresh_token: bpy.props.StringProperty(options={"HIDDEN"}, default="")
+    oauth_expires_at: bpy.props.FloatProperty(options={"HIDDEN"}, default=0)
+    oauth_scope_identity: bpy.props.StringProperty(options={"HIDDEN"}, default="")
+
     server_url: bpy.props.StringProperty(
         name="Server URL",
         description="The base API host URL for MuAPI services",
@@ -68,7 +147,15 @@ class MuapiPreferences(bpy.types.AddonPreferences):
         """
         layout = self.layout
         layout.label(text="MuAPI — AI Studio Settings", icon="PREFERENCES")
-        layout.prop(self, "api_key")
+        layout.prop(self, "auth_mode")
+        if self.auth_mode == "API_KEY":
+            layout.prop(self, "api_key")
+        else:
+            row = layout.row(align=True)
+            row.operator("muapi.oauth_login", text="Connect MuAPI Account", icon="URL")
+            row.operator("muapi.oauth_logout", text="Sign Out")
+            layout.prop(self, "oauth_authorize_url")
+            layout.label(text="OAuth tokens are stored in Blender user preferences.")
         layout.prop(self, "server_url")
 
         env_key = os.environ.get("MUAPI_KEY", "")
@@ -96,12 +183,34 @@ def get_api_key() -> str | None:
     """
     try:
         prefs = bpy.context.preferences.addons[_addon_package].preferences
+        if prefs.auth_mode == "OAUTH":
+            if not prefs.oauth_refresh_token or not prefs.oauth_client_id:
+                raise ValueError("Sign in to MuAPI or switch authentication to API Key")
+            if not prefs.oauth_access_token or prefs.oauth_expires_at <= time.time() + 60:
+                from .core.oauth import refresh_tokens
+                try:
+                    tokens = refresh_tokens(prefs.server_url.strip().rstrip("/"),
+                                            prefs.oauth_client_id, prefs.oauth_refresh_token)
+                except Exception:
+                    raise ValueError("MuAPI session expired; sign in again") from None
+                prefs.oauth_access_token = tokens["access_token"]
+                prefs.oauth_refresh_token = tokens["refresh_token"]
+                prefs.oauth_expires_at = time.time() + int(tokens.get("expires_in", 3600))
+            return prefs.oauth_access_token
         key = prefs.api_key
     except (KeyError, AttributeError):
         key = ""
     if not key:
         key = os.environ.get("MUAPI_KEY", "")
     return key or None
+
+
+def get_api_scope_identity() -> str | None:
+    try:
+        prefs = bpy.context.preferences.addons[_addon_package].preferences
+        return prefs.oauth_scope_identity or None if prefs.auth_mode == "OAUTH" else None
+    except (KeyError, AttributeError):
+        return None
 
 
 def get_auto_import() -> bool:

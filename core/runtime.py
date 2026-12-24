@@ -21,8 +21,8 @@ ACTIVE = {"queued", "uploading", "submitting", "polling", "downloading"}
 MODEL_KEYS = ["output.model_url", "outputs.0", "model", "model_url", "model_glb.url", "url"]
 
 
-def scope_for(server, key):
-    return hashlib.sha256((server.rstrip("/") + "\0" + key).encode()).hexdigest()
+def scope_for(server, key, identity=None):
+    return hashlib.sha256((server.rstrip("/") + "\0" + (identity or key)).encode()).hexdigest()
 
 
 class Stopped(Exception):
@@ -37,10 +37,11 @@ class ApiError(Exception):
 
 
 class Client:
-    def __init__(self, server, key, timeout=30):
+    def __init__(self, server, key, timeout=30, scope_identity=None):
         self.server = server.rstrip("/")
         self.key = key
         self.timeout = timeout
+        self.scope_identity = scope_identity
 
     def request(self, path, payload=None, *, body=None, content_type=None):
         headers = {"Authorization": f"Bearer {self.key}"}
@@ -143,7 +144,7 @@ class Engine:
     def submit(self, endpoint, arguments, client, output_dir, download_keys, *, label="", kind="media", auto_import=False, estimate=None):
         record = dict(version=1, job_id=uuid.uuid4().hex, endpoint=endpoint,
                       arguments=arguments, server=client.server,
-                      scope=scope_for(client.server, client.key), output_dir=str(Path(output_dir).resolve()),
+                      scope=scope_for(client.server, client.key, client.scope_identity), output_dir=str(Path(output_dir).resolve()),
                       download_keys=download_keys, label=label or endpoint, kind=kind,
                       status="queued", request_id=None, result=None, downloaded_files={},
                       error=None, application="pending", auto_import=auto_import, estimate=estimate, actual_cost=None,
@@ -174,7 +175,7 @@ class Engine:
     def resume(self, job_id, client, request_id=None):
         with self.lock:
             record = self.records[job_id]
-            if scope_for(client.server, client.key) != record["scope"]:
+            if scope_for(client.server, client.key, client.scope_identity) != record["scope"]:
                 raise ValueError("Select the original server and API key to recover this job")
             if job_id in self.running or self.closed:
                 raise ValueError("Job is still stopping or running")
@@ -193,7 +194,7 @@ class Engine:
         request_id = str(item.get("request_id") or "").strip()
         if not request_id or kind not in EXTENSIONS:
             raise ValueError("This history entry is not a supported media request")
-        scope = scope_for(client.server, client.key)
+        scope = scope_for(client.server, client.key, client.scope_identity)
         with self.lock:
             existing = next((r for r in self.records.values() if r.get("scope") == scope and r.get("request_id") == request_id), None)
             if existing:

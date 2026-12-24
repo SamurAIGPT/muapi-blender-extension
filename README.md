@@ -22,6 +22,8 @@ Generate and use MuAPI 3D, image, video, and audio assets directly inside Blende
    **Load Parameters**. Set its inputs, click **Prepare Inputs & Estimate**, then
    **Generate 3D Model** and confirm the displayed estimate.
 
+Preferences also support **Browser Sign-In** through MuAPI's public OAuth PKCE flow. The extension opens a loopback callback on the local machine, exchanges the approved code for account tokens, and refreshes access tokens during later API use. API key authentication remains available. OAuth tokens are stored in Blender user preferences; sign out there to remove them from the extension.
+
 ### Dynamic models, parameters and prices
 
 The catalog uses your configured MuAPI server's `/api/v1/models?group_of=3d` and model-detail

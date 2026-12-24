@@ -28,7 +28,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 ## 4. UI & UX Features
 - **Floating Viewport Composer**: Compact floating overlay/popover in the 3D Viewport for quick generation without keeping the N-panel open.
 - **Prompt Helpers**: Local in-form prompt expansion and randomized style/lighting/composition details are implemented. Translation and model-backed prompt editing remain unsupported; the live catalog has no dedicated prompt-helper contract.
-- **Browser Sign-In (OAuth)**: Web-browser login flow with session token storage instead of manually pasting an API key.
+- **Browser Sign-In**: Public OAuth authorization-code flow with PKCE, a state-checked loopback callback, token refresh, stable account-scoped history, and local sign-out is implemented. A live account sign-in still needs a production smoke check.
 - **Legacy Tab Cleanup**: `app.py` / `controllers/operators.py` still register legacy `IMAGE`/`VIDEO`/`AUDIO`/`UTILITY` operators that are no longer exposed in `BaseMainPanel`.
 
 ## 5. Automation & Local MCP Server

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from core.runtime import Client, Engine, MODEL_KEYS
+from core.runtime import Client, Engine, MODEL_KEYS, scope_for
 
 
 class Service:
@@ -119,6 +119,14 @@ def wait_for(predicate, seconds=8):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_oauth_account_scope_survives_access_token_refresh(self):
+        identity = "local-oauth-account-session"
+        first = scope_for("https://api.example.test", "access-token-one", identity)
+        refreshed = scope_for("https://api.example.test", "access-token-two", identity)
+        other = scope_for("https://api.example.test", "other-token", "different-account")
+        self.assertEqual(first, refreshed)
+        self.assertNotEqual(first, other)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)

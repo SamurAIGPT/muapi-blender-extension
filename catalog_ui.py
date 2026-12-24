@@ -235,8 +235,8 @@ class CatalogController:
         self.invalidate()
 
     def sync(self):
-        from .preferences import get_api_key, get_server_url
-        selected = scope_for(get_server_url(), get_api_key() or "")
+        from .preferences import get_api_key, get_api_scope_identity, get_server_url
+        selected = scope_for(get_server_url(), get_api_key() or "", get_api_scope_identity())
         if selected != self.scope:
             self.invalidate()
             self.scope = selected

@@ -7,12 +7,21 @@ from core.archive import resolve_model_archive
 from core.blockout import validate_blockout
 from core.film import resolve_recipe
 from core.prompts import expand_prompt, randomize_prompt
+from core.oauth import pkce_pair
 from core.media import model_lane, result_files, make_preview
 from core.runtime import Engine, Client
 from test_runtime import Service, wait_for
 
 
 class StudioTests(unittest.TestCase):
+    def test_oauth_pkce_uses_s256_and_keeps_verifier_private(self):
+        import base64
+        import hashlib
+        verifier, challenge = pkce_pair("test-verifier-123")
+        expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+        self.assertEqual(challenge, expected)
+        self.assertNotEqual(challenge, verifier)
+
     def test_blockout_recipe_validates_editable_primitives(self):
         value = validate_blockout({"title": "Room", "objects": [
             {"name": "Table", "type": "box", "location": [0, 0, 1], "size": [2, 1, 0.2]},

@@ -89,13 +89,13 @@ class JobManager:
 
     @staticmethod
     def connection():
-        from .preferences import get_api_key, get_server_url
+        from .preferences import get_api_key, get_api_scope_identity, get_server_url
         if not bpy.app.online_access:
             raise ValueError("Enable Blender Online Access before using MuAPI")
         key = get_api_key()
         if not key:
             raise ValueError("Set your MuAPI API key in extension preferences")
-        return Client(get_server_url(), key)
+        return Client(get_server_url(), key, scope_identity=get_api_scope_identity())
 
     def submit(self, job):
         from .preferences import get_output_dir, get_auto_import
@@ -162,7 +162,7 @@ class JobManager:
                 continue
             try:
                 client = self.connection()
-                if scope_for(client.server, client.key) != record["scope"] or bpy.context.scene != origin[0]:
+                if scope_for(client.server, client.key, client.scope_identity) != record["scope"] or bpy.context.scene != origin[0]:
                     continue
                 if record["kind"] == "model_3d":
                     bpy.ops.muapi.import_job(job_id=key, location=origin[1])

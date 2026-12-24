@@ -141,6 +141,7 @@ class CatalogTests(unittest.TestCase):
         pkg.__path__ = [str(Path(__file__).resolve().parents[1])]
         prefs_mod = types.ModuleType("muapi_test_pkg.preferences")
         prefs_mod.get_api_key = lambda: ""
+        prefs_mod.get_api_scope_identity = lambda: None
         prefs_mod.get_server_url = lambda: "https://api.muapi.ai"
         with tempfile.TemporaryDirectory() as directory:
             with mock.patch.dict(sys.modules, {"bpy": fake_bpy, "muapi_test_pkg": pkg, "muapi_test_pkg.preferences": prefs_mod}):
