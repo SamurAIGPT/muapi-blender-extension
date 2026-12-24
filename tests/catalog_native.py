@@ -22,6 +22,7 @@ def catalog_checks(addon, service, scene, image):
     schema = image_model["input_schema"]["schemas"]["input_data"]
     schema["required"] = ["front_image_url"]
     schema["properties"]["front_image_url"] = {"type": "string", "field": "image", "title": "Front Image"}
+    schema["properties"]["video_url"] = {"type": "string", "field": "video", "title": "Animation Input"}
     service.catalog_models = [model, image_model, dict(model, name="disabled", is_enabled=0),
                               dict(model, name="non-3d", category="Text to Image")]
     service.model_details = {m["name"]: m for m in (model, image_model)}
@@ -159,3 +160,20 @@ def catalog_checks(addon, service, scene, image):
     assert result["status"] == "complete" and result["steps"][0]["files"]
     assert service.posts[-1][0] == "/api/v1/new-image-route"
     print("PASS JSON workflow recipe quote, generation, durable output and summary")
+
+    # Orbit planning builds real camera keys, a first-frame image and a video input.
+    scene = bpy.context.scene
+    state = scene.muapi_catalog
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete(use_global=False)
+    bpy.ops.mesh.primitive_cube_add()
+    scene.frame_start, scene.frame_end, scene.frame_current = 1, 3, 1
+    scene.render.resolution_x, scene.render.resolution_y, scene.render.resolution_percentage = 64, 64, 100
+    orbit_result = bpy.ops.muapi.plan_orbit_camera("EXEC_DEFAULT", field_name="video_url",
+                                                   frame_count=24, playblast_scale=10)
+    assert orbit_result == {"FINISHED"}, orbit_result
+    assert scene.camera and scene.camera.name == "MuAPI Orbit Camera"
+    assert scene.frame_end == 24 and scene.camera.animation_data
+    assert state.fields["front_image_url"].image_a
+    assert Path(state.fields["video_url"].filepath).is_file()
+    print("PASS planned orbit, rendered first-frame handoff and playblast input")

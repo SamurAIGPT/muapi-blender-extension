@@ -12,7 +12,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 
 ## 1. Scene Captures & Mesh Export Inputs
 - **Viewport / Camera Render Capture (`Render Image`)**: Active-camera still and current 3D viewport capture are implemented and assigned to the model's image input.
-- **Timeline / Playblast Capture (`Render Video`)**: Rendering the scene animation range or a reduced-resolution camera animation playblast to MP4 is implemented. Camera-path planning / first-frame handoff remain missing.
+- **Timeline / Playblast Capture (`Render Video`)**: Rendering the scene animation range or a reduced-resolution camera animation playblast to MP4 is implemented. **Plan Orbit + Capture First Frame** now frames the selected object, builds a keyed 360° camera move, attaches the first frame to an image input, and attaches the orbit playblast to a video input. Hand-authored multi-shot paths remain missing.
 - **Selected Mesh Export Input**: Implemented for schema fields named `mesh_url`: select mesh objects in Object Mode, export one GLB to the configured output `inputs` folder, and use it as the selected model's uploaded input. Other model-specific mesh/file fields still require selecting a file or URL manually.
 
 ## 2. Missing Generation Lanes & Specialized Workflows

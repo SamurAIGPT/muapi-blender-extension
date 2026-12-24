@@ -661,6 +661,100 @@ class MUAPI_OT_CaptureRenderInput(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MUAPI_OT_PlanOrbitCamera(bpy.types.Operator):
+    """Create a framed orbit camera and hand its first frame and playblast to the loaded model."""
+    bl_idname = "muapi.plan_orbit_camera"
+    bl_label = "Plan Orbit & Capture Inputs"
+    bl_description = "Create a camera orbit around the active object, capture its first frame, and render a playblast input"
+    bl_options = {"REGISTER", "UNDO"}
+
+    field_name: bpy.props.StringProperty()
+    frame_count: bpy.props.IntProperty(name="Orbit Frames", default=48, min=24, max=240)
+    elevation: bpy.props.FloatProperty(name="Camera Elevation", default=18, min=-10, max=75, subtype="ANGLE")
+    distance_scale: bpy.props.FloatProperty(name="Distance", default=2.0, min=1.1, max=5.0)
+    playblast_scale: bpy.props.IntProperty(name="Playblast Resolution (%)", default=30, min=10, max=100)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        self.layout.label(text="Frames the active object and creates a 360° camera orbit.")
+        self.layout.prop(self, "frame_count")
+        self.layout.prop(self, "elevation")
+        self.layout.prop(self, "distance_scale")
+        self.layout.prop(self, "playblast_scale")
+
+    def execute(self, context):
+        from math import cos, pi, sin
+        from mathutils import Vector
+
+        scene = context.scene
+        state = state_for(scene)
+        video_field = next((field for field in state.fields if field.name == self.field_name), None)
+        if not video_field or video_field.kind != "file":
+            self.report({"ERROR"}, "The loaded model has no video file input")
+            return {"CANCELLED"}
+        target = context.active_object
+        if not target or target.type not in {"MESH", "CURVE", "SURFACE", "FONT", "META"}:
+            self.report({"ERROR"}, "Select the object to orbit before planning a camera path")
+            return {"CANCELLED"}
+        start = scene.frame_start
+        old_end, old_frame, old_camera = scene.frame_end, scene.frame_current, scene.camera
+        corners = [target.matrix_world @ Vector(point) for point in target.bound_box]
+        minimum = Vector(tuple(min(point[i] for point in corners) for i in range(3)))
+        maximum = Vector(tuple(max(point[i] for point in corners) for i in range(3)))
+        center = (minimum + maximum) * 0.5
+        size = max((maximum - minimum).length, 1.0)
+        radius = size * self.distance_scale
+        height = radius * sin(self.elevation)
+        horizontal = radius * cos(self.elevation)
+        camera_data = bpy.data.cameras.new("MuAPI Orbit Camera")
+        camera = bpy.data.objects.new("MuAPI Orbit Camera", camera_data)
+        scene.collection.objects.link(camera)
+        try:
+            camera.data.lens = 50
+            camera.data.clip_end = max(1000, radius * 100)
+            camera.rotation_mode = "XYZ"
+            for index in range(5):
+                frame = start + round((self.frame_count - 1) * index / 4)
+                angle = 2 * pi * index / 4
+                camera.location = center + Vector((horizontal * cos(angle), horizontal * sin(angle), height))
+                camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
+                camera.keyframe_insert(data_path="location", frame=frame)
+                camera.keyframe_insert(data_path="rotation_euler", frame=frame)
+            try:
+                for curve in camera.animation_data.action.fcurves:
+                    for key in curve.keyframe_points:
+                        key.interpolation = "LINEAR"
+            except (AttributeError, RuntimeError):
+                pass
+            scene.camera = camera
+            scene.frame_end = start + self.frame_count - 1
+            scene.frame_set(start)
+        except Exception as error:
+            scene.camera = old_camera
+            scene.frame_end = old_end
+            scene.frame_set(old_frame)
+            bpy.data.objects.remove(camera, do_unlink=True)
+            bpy.data.cameras.remove(camera_data)
+            self.report({"ERROR"}, f"Could not create the orbit path: {error}")
+            return {"CANCELLED"}
+
+        image_field = next((field for field in state.fields if field.kind == "image"), None)
+        if image_field:
+            still = bpy.ops.muapi.capture_render_input("EXEC_DEFAULT", field_name=image_field.name, media="IMAGE")
+            if "FINISHED" not in still:
+                self.report({"ERROR"}, "Orbit camera is ready, but first-frame capture failed")
+                return {"CANCELLED"}
+        result = bpy.ops.muapi.capture_render_input("EXEC_DEFAULT", field_name=video_field.name,
+                                                    media="PLAYBLAST", playblast_scale=self.playblast_scale)
+        if "FINISHED" not in result:
+            self.report({"ERROR"}, "Orbit camera and first frame are ready, but playblast capture failed")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Created {self.frame_count}-frame orbit and attached its first frame and playblast inputs")
+        return {"FINISHED"}
+
+
 class MUAPI_OT_SeedTextureWorkflow(bpy.types.Operator):
     """Load MuAPI's real Seed3D mesh-to-texture contract into the 3D catalog."""
     bl_idname = "muapi.seed_texture_workflow"
@@ -800,6 +894,8 @@ def draw_catalog(layout, context):
                 action = row.operator("muapi.capture_render_input", text="Playblast", icon="SEQ_PREVIEW")
                 action.field_name = field.name
                 action.media = "PLAYBLAST"
+                action = column.operator("muapi.plan_orbit_camera", text="Plan Orbit + Capture First Frame", icon="CAMERA_DATA")
+                action.field_name = field.name
         elif field.kind == "files":
             column.prop(field, "text", text="Paths or URLs (JSON)")
         elif field.kind == "string" and field.name in {"prompt", "prompt_text", "description", "positive_prompt"}:
@@ -828,5 +924,5 @@ def draw_catalog(layout, context):
 CLASSES = (MUAPI_CatalogModel, MUAPI_CatalogChoice, MUAPI_CatalogField, MUAPI_CatalogState,
            MUAPI_OT_CatalogRefresh, MUAPI_OT_CatalogBalance, MUAPI_OT_CatalogLoad,
            MUAPI_OT_CatalogEstimate, MUAPI_OT_CatalogGenerate, MUAPI_OT_ExportSelectedMesh,
-           MUAPI_OT_CaptureRenderInput, MUAPI_OT_SeedTextureWorkflow,
+           MUAPI_OT_CaptureRenderInput, MUAPI_OT_PlanOrbitCamera, MUAPI_OT_SeedTextureWorkflow,
            MUAPI_OT_PromptBuilder, MUAPI_OT_PromptRandomize)
