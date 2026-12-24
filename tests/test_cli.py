@@ -21,6 +21,11 @@ class CommandLineTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             CLI.arguments(["--command", "unsafe-shell"])
 
+    def test_recipe_command_accepts_approval_cap_and_file(self):
+        args = CLI.arguments(["--command", "run-recipe", "--recipe", "workflow.json",
+                              "--confirm", "APPROVE", "--max-cost", "4.25"])
+        self.assertEqual((args.command, args.recipe, args.max_cost), ("run-recipe", "workflow.json", 4.25))
+
 
 if __name__ == "__main__":
     unittest.main()

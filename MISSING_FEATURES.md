@@ -21,7 +21,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **3D Mesh Edit & Gaussian Splat Support**: The real Seed3D 3.0 Mesh to Texture route is surfaced as a one-click catalog workflow for an exported selected GLB plus reference photos. Live catalog inspection found no geometry-edit or Gaussian-splat model/output contract; general geometry editing and `.splat`/point-cloud imports remain unsupported by MuAPI's current catalog.
 - **Blockout**: A validated JSON builder for editable primitive layouts and replace/rebuild is implemented. Natural-language conversion is still missing; MuAPI exposes no scene-blockout endpoint.
 - **Film Tasks**: Completed MuAPI video jobs can be assembled in creation order, or selected and ordered from a validated JSON recipe, in the VSE and exported to MP4. A recipe can create a separate review scene. Automatic shot-scene creation and richer per-shot trimming/transitions remain missing.
-- **Workflow Recipes**: Viewport/camera capture, render-to-video input preparation, saved-result reuse between lanes, Seed3D mesh texturing, and JSON film shot assembly are supported. A general recipe runner that chains generation stages and manages their intermediate state is still missing.
+- **Workflow Recipes**: The headless CLI now runs versioned JSON workflows with up to 20 live model steps, schema-validated parameters, downloaded-file references between steps, per-stage estimates, durable jobs, and an explicit cumulative quote ceiling. MuAPI still determines final charges; interactive Studio recipe editing remains missing.
 
 ## 3. Scene Application & Asset Management Gaps
 
@@ -33,7 +33,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 
 ## 5. Automation & Local MCP Server
 - **Local Blender MCP Server**: Implemented as a token-protected loopback HTTP MCP endpoint. It exposes scene, jobs, and cached catalog inspection plus quote-then-explicit-approval generation through the shared Studio catalog and durable `Engine`. Interoperability with external MCP clients has not yet been checked.
-- **Headless CLI Entry Point**: Implemented in `scripts/muapi_command.py` for scene/job/model inspection, estimates, and approved generation with a required USD spending cap. It requires an enabled extension and saved Studio form in the selected Blender profile.
+- **Headless CLI Entry Point**: Implemented in `scripts/muapi_command.py` for scene/job/model inspection, estimates, approved generation, and JSON workflow recipes with a required USD quote ceiling. It requires an enabled extension and saved Studio form in the selected Blender profile.
 
 ## 6. Distribution, CI & Compatibility Tooling
 - **Remote Extension Repository (`index.json`)**: `scripts/build_extension_repo.py` now creates a Blender-generated static feed and the CI workflow publishes it as an artifact. A stable public hosting URL still needs to be configured; Blender auto-updates are not live yet.

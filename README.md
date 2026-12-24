@@ -39,7 +39,23 @@ blender -b project.blend --python scripts/muapi_command.py -- --command quote --
 blender -b project.blend --python scripts/muapi_command.py -- --command generate --lane MODEL_3D --confirm APPROVE --max-cost 0.50
 ```
 
-The CLI requires the extension to be enabled in that Blender profile and reads the saved active Studio lane, loaded model, and inputs. `generate` makes a fresh server estimate and stops if the quoted cost exceeds `--max-cost`; `--confirm APPROVE` is also required. Output is one JSON result line for scripts and agents.
+The CLI requires the extension to be enabled in that Blender profile and reads the saved active Studio lane, loaded model, and inputs. `generate` makes a fresh server estimate and stops if the quoted cost exceeds `--max-cost`; `--confirm APPROVE` is also required. The ceiling applies to estimates; MuAPI determines the final charge. Output is one JSON result line for scripts and agents.
+
+`run-recipe` chains up to 20 live MuAPI models sequentially. Each step names a catalog model and supplies schema parameters; a later media input can reference a downloaded file from an earlier step with `{"from_step":"concept","file_key":"outputs.0"}`. Each stage is estimated before it is submitted. The runner stops before a stage if cumulative estimates would exceed the lower of the JSON recipe budget and the CLI `--max-cost` quote ceiling. MuAPI determines final charges, which may differ from estimates. Completed jobs and assets remain in normal MuAPI history if a later stage fails.
+
+```json
+{
+  "version": 1,
+  "name": "Concept to 3D asset",
+  "max_cost_usd": 2.0,
+  "steps": [
+    {"id": "concept", "model": "your-image-model", "parameters": {"prompt": "A sculptural chair"}},
+    {"id": "asset", "model": "your-image-to-3d-model", "parameters": {"image_url": {"from_step": "concept", "file_key": "outputs.0"}}}
+  ]
+}
+```
+
+Run it with `blender -b project.blend --python scripts/muapi_command.py -- --command run-recipe --recipe workflow.json --confirm APPROVE --max-cost 2.00`. Model names and parameter keys must match the live catalog for the configured account.
 
 ### Static extension repository
 

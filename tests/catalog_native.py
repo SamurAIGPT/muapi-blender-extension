@@ -1,6 +1,8 @@
 """Catalog acceptance steps called by the isolated Blender smoke suite."""
 import copy
+import importlib.util
 import json
+import tempfile
 import time
 from pathlib import Path
 
@@ -141,3 +143,19 @@ def catalog_checks(addon, service, scene, image):
     assert reopened.fields["pose"].choice == "(Default)"
     assert manager.catalog.current_quote(bpy.context.scene) is None
     print("PASS saved form restoration without restoring spending approval")
+
+    # Sequential recipes use live schemas, server estimates, durable downloads, and exact prior-step files.
+    package_root = Path(addon.__file__).resolve().parent
+    cli_spec = importlib.util.spec_from_file_location("muapi_recipe_smoke", package_root / "scripts" / "muapi_command.py")
+    cli = importlib.util.module_from_spec(cli_spec)
+    cli_spec.loader.exec_module(cli)
+    recipe = {"version": 1, "name": "Native recipe", "max_cost_usd": 1,
+              "steps": [{"id": "image", "model": image_model["name"],
+                         "parameters": {"prompt": "chair concept", "front_image_url": service.url + "/source.png"}}]}
+    with tempfile.TemporaryDirectory() as directory:
+        recipe_path = Path(directory) / "recipe.json"
+        recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+        result = cli.execute_recipe(addon, manager, recipe_path, 1, 10)
+    assert result["status"] == "complete" and result["steps"][0]["files"]
+    assert service.posts[-1][0] == "/api/v1/new-image-route"
+    print("PASS JSON workflow recipe quote, generation, durable output and summary")
