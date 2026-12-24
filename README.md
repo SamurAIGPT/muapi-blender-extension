@@ -107,6 +107,8 @@ In Saved Results, **Use in [lane]** loads a compatible image, video, audio, or G
 
 Saved Results can also be organized into named folders with comma-separated tags. Folder and tag filters narrow the local library, and this metadata is stored with the durable job record.
 
+To assemble a film from completed MuAPI video jobs, set the Saved Results **Folder** filter to the exact folder, click **Assemble Visible Video Jobs**, and then **Export Film to MP4**. Clips are ordered by job creation time, placed consecutively from the current frame, and include their source audio when present. Export temporarily uses the VSE and restores the scene render settings afterward.
+
 ---
 
 ## 📦 3D Generation Workflows

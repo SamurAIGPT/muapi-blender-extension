@@ -1,5 +1,6 @@
 """Exercise Studio using real Blender imports and real PNG/MP4/WAV files."""
 import json
+import copy
 import shutil
 import subprocess
 import time
@@ -199,6 +200,20 @@ def studio_checks(addon, service):
     strips = scene.sequence_editor.strips if hasattr(scene.sequence_editor, "strips") else scene.sequence_editor.sequences
     assert any(s.type == "MOVIE" and s.frame_start == 23 for s in strips)
     assert not scene.render.use_sequencer
+    second_video_id = uuid.uuid4().hex
+    second_video = copy.deepcopy(owner.engine.records[video["job_id"]])
+    second_video.update(job_id=second_video_id, label="Second film shot", created=second_video["created"] + 1)
+    owner.engine.store.save(second_video)
+    owner.engine.records[second_video_id] = second_video
+    film_start = 60
+    scene.frame_current = film_start
+    assert bpy.ops.muapi.assemble_film(folder="Unsorted") == {"FINISHED"}
+    film_shots = sorted((strip for strip in strips if strip.type == "MOVIE" and strip.frame_start >= film_start),
+                        key=lambda strip: strip.frame_start)
+    assert len(film_shots) == 2 and film_shots[0].frame_final_end == film_shots[1].frame_start
+    assert scene.render.use_sequencer
+    assert bpy.ops.muapi.export_film() == {"FINISHED"}
+    print("PASS ordered VSE film assembly and MP4 export from saved MuAPI shots")
     audio = generate("AUDIO", "studio-audio", {"audio": {"url": service.url + "/sound.wav"}})
     assert bpy.ops.muapi.import_media(job_id=audio["job_id"], frame=45) == {"FINISHED"}
     assert any(s.type == "SOUND" and s.frame_start == 45 for s in strips)

@@ -301,6 +301,128 @@ class MUAPI_OT_OrganizeJob(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MUAPI_OT_AssembleFilm(bpy.types.Operator):
+    """Place completed local video results in creation order on the VSE timeline."""
+    bl_idname = "muapi.assemble_film"
+    bl_label = "Assemble Videos in Folder"
+    bl_options = {"REGISTER", "UNDO"}
+    folder: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        owner = manager()
+        owner.studio.sync()
+        videos = []
+        for record in owner.engine.records.values():
+            if (record.get("scope") != owner.studio.scope or record.get("status") != "complete"
+                    or record.get("kind") != "video" or self.folder and record.get("folder", "Unsorted") != self.folder):
+                continue
+            for filename in record.get("downloaded_files", {}).values():
+                if file_kind(filename) == "video" and Path(filename).is_file():
+                    videos.append((record.get("created", 0), filename))
+        videos.sort(key=lambda item: (item[0], item[1]))
+        if not videos:
+            self.report({"ERROR"}, "No completed video results match this folder")
+            return {"CANCELLED"}
+        scene = context.scene
+        from .importers import (_vse_editable_strips, _fit_movie_strip_to_target,
+                                _schedule_fit_retry, _refresh_vse_for_scene)
+        editor = scene.sequence_editor_create()
+        strips = _vse_editable_strips(editor)
+        used = {strip.channel for strip in strips}
+        created = []
+        frame = scene.frame_current
+        def free_channel():
+            for channel in range(1, 128):
+                if channel not in used:
+                    used.add(channel)
+                    return channel
+            raise ValueError("No free Video Sequencer channel")
+        try:
+            for number, (_, filename) in enumerate(videos, 1):
+                name = f"MuAPI Film Shot {number:02d}"
+                movie = strips.new_movie(name=name, filepath=filename, channel=free_channel(), frame_start=frame)
+                created.append(movie)
+                if not _fit_movie_strip_to_target(scene, movie, None, None):
+                    _schedule_fit_retry(scene, movie, None, None)
+                try:
+                    sound = strips.new_sound(name=name + " audio", filepath=filename,
+                                             channel=free_channel(), frame_start=frame)
+                    created.append(sound)
+                    if sound.frame_duration <= 1:
+                        strips.remove(sound)
+                        created.remove(sound)
+                    elif sound.frame_final_end != movie.frame_final_end:
+                        sound.frame_final_end = movie.frame_final_end
+                except RuntimeError:
+                    pass
+                frame = movie.frame_final_end
+            scene.frame_end = max(scene.frame_end, frame - 1)
+            scene.render.use_sequencer = True
+            _refresh_vse_for_scene(scene)
+        except Exception as error:
+            for strip in created:
+                try:
+                    strips.remove(strip)
+                except (ReferenceError, RuntimeError):
+                    pass
+            self.report({"ERROR"}, f"Could not assemble film timeline: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Assembled {len(videos)} video shot(s) starting at frame {scene.frame_current}")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_ExportFilm(bpy.types.Operator):
+    """Render the current VSE timeline range as an MP4 file."""
+    bl_idname = "muapi.export_film"
+    bl_label = "Export Film to MP4"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        from datetime import datetime
+        from .preferences import get_output_dir
+        scene, render = context.scene, context.scene.render
+        if not scene.sequence_editor:
+            self.report({"ERROR"}, "Assemble video shots in the VSE first")
+            return {"CANCELLED"}
+        from .importers import _vse_editable_strips
+        strips = _vse_editable_strips(scene.sequence_editor)
+        if not strips:
+            self.report({"ERROR"}, "The Video Sequencer has no strips to export")
+            return {"CANCELLED"}
+        old = (render.filepath, render.image_settings.file_format, render.ffmpeg.format,
+               render.ffmpeg.codec, render.use_sequencer, scene.frame_start, scene.frame_end,
+               scene.frame_current)
+        start = min(strip.frame_final_start for strip in strips)
+        end = max(strip.frame_final_end for strip in strips) - 1
+        output_dir = Path(get_output_dir())
+        output_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output = output_dir / f"muapi_film_{stamp}.mp4"
+        try:
+            render.filepath = str(output.with_suffix(""))
+            render.image_settings.file_format = "FFMPEG"
+            render.ffmpeg.format = "MPEG4"
+            render.ffmpeg.codec = "H264"
+            render.use_sequencer = True
+            scene.frame_start, scene.frame_end = start, end
+            result = bpy.ops.render.render(animation=True, scene=scene.name)
+            if not output.is_file():
+                output = next((path for path in output_dir.glob(f"muapi_film_{stamp}*")
+                               if path.is_file() and path.suffix.lower() in {".mp4", ".m4v", ".mov"}), output)
+            if "FINISHED" not in result or not output.is_file() or output.stat().st_size == 0:
+                raise RuntimeError("Blender did not create the MP4 export")
+        except Exception as error:
+            output.unlink(missing_ok=True)
+            self.report({"ERROR"}, f"Film export failed: {error}")
+            return {"CANCELLED"}
+        finally:
+            (render.filepath, render.image_settings.file_format, render.ffmpeg.format,
+             render.ffmpeg.codec, render.use_sequencer, scene.frame_start, scene.frame_end, old_frame) = old
+            scene.frame_set(old_frame)
+        self.report({"INFO"}, f"Exported film to {output}")
+        return {"FINISHED"}
+
+
 class MUAPI_OT_ImportMedia(bpy.types.Operator):
     bl_idname = "muapi.import_media"
     bl_label = "Import Media"
@@ -502,6 +624,10 @@ def draw_library(layout, context):
     filters = layout.row(align=True)
     filters.prop(state, "folder_filter", text="Folder")
     filters.prop(state, "tag_filter", text="Tag")
+    row = layout.row(align=True)
+    assemble = row.operator("muapi.assemble_film", text="Assemble Folder Videos", icon="SEQUENCE")
+    assemble.folder = state.folder_filter
+    row.operator("muapi.export_film", icon="RENDER_ANIMATION")
     for record in records:
         tags = record.get("tags", [])
         if (record["scope"] != studio.scope or search and search not in record["label"].lower()
@@ -590,5 +716,6 @@ class MUAPI_PT_VSELibrary(MUAPI_PT_Library):
 
 
 CLASSES = (MUAPI_LibraryState, MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
-           MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
+           MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_AssembleFilm,
+           MUAPI_OT_ExportFilm, MUAPI_OT_ImportMedia, MUAPI_OT_Studio,
            MUAPI_PT_Library, MUAPI_PT_VSELibrary)
