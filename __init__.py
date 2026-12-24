@@ -10,6 +10,7 @@ if "JobManager" in locals():
     for _sub in (
         "preferences",
         "core.oauth",
+        "core.mcp",
         "utils",
         "importers",
         "core.media",
@@ -37,7 +38,8 @@ from .catalog_ui import CLASSES as CATALOG_CLASSES, MUAPI_CatalogState, STATE_NA
 from .studio_ui import CLASSES as STUDIO_CLASSES, MUAPI_LibraryState
 
 from .preferences import (MUAPI_OT_OpenOutputFolder, MUAPI_OT_OAuthLogin,
-                          MUAPI_OT_OAuthLogout, MuapiPreferences)
+                          MUAPI_OT_OAuthLogout, MUAPI_OT_RotateMCPToken,
+                          MuapiPreferences)
 from .app import (
     MuapiSceneProperties,
     MUAPI_PT_3D_MainPanel,
@@ -65,6 +67,7 @@ classes = CATALOG_CLASSES + STUDIO_CLASSES + (
     MUAPI_OT_OpenOutputFolder,
     MUAPI_OT_OAuthLogin,
     MUAPI_OT_OAuthLogout,
+    MUAPI_OT_RotateMCPToken,
     MuapiPreferences,
     MuapiSceneProperties,
     MUAPI_PT_3D_MainPanel,

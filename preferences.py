@@ -1,4 +1,5 @@
 import os
+import secrets
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -73,6 +74,18 @@ class MUAPI_OT_OAuthLogout(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MUAPI_OT_RotateMCPToken(bpy.types.Operator):
+    bl_idname = "muapi.rotate_mcp_token"
+    bl_label = "Generate New MCP Token"
+    bl_description = "Replace the local token used by external MCP clients"
+
+    def execute(self, context):
+        prefs = context.preferences.addons[_addon_package].preferences
+        prefs.mcp_token = secrets.token_urlsafe(36)
+        prefs.mcp_status = "Token changed; local MCP server will restart."
+        return {"FINISHED"}
+
+
 class MUAPI_OT_OpenOutputFolder(bpy.types.Operator):
     """Open the MuAPI output folder in the system file browser."""
 
@@ -116,6 +129,12 @@ class MuapiPreferences(bpy.types.AddonPreferences):
     oauth_refresh_token: bpy.props.StringProperty(options={"HIDDEN"}, default="")
     oauth_expires_at: bpy.props.FloatProperty(options={"HIDDEN"}, default=0)
     oauth_scope_identity: bpy.props.StringProperty(options={"HIDDEN"}, default="")
+
+    mcp_enabled: bpy.props.BoolProperty(name="Enable Local MCP Server", default=False)
+    mcp_port: bpy.props.IntProperty(name="MCP Port", default=8765, min=1024, max=65535)
+    mcp_token: bpy.props.StringProperty(name="MCP Bearer Token", subtype="PASSWORD",
+                                        default=secrets.token_urlsafe(36))
+    mcp_status: bpy.props.StringProperty(options={"HIDDEN"}, default="Stopped")
 
     server_url: bpy.props.StringProperty(
         name="Server URL",
@@ -175,6 +194,16 @@ class MuapiPreferences(bpy.types.AddonPreferences):
 
         layout.prop(self, "auto_import")
         layout.prop(self, "ffmpeg_path")
+        layout.separator()
+        layout.label(text="Local MCP for AI clients", icon="NETWORK_DRIVE")
+        layout.prop(self, "mcp_enabled")
+        if self.mcp_enabled:
+            layout.prop(self, "mcp_port")
+            row = layout.row(align=True)
+            row.prop(self, "mcp_token")
+            row.operator("muapi.rotate_mcp_token", text="", icon="FILE_REFRESH")
+            layout.label(text=self.mcp_status)
+            layout.label(text="Binds only to 127.0.0.1. Keep the bearer token private.")
 
 
 def get_api_key() -> str | None:

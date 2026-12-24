@@ -52,6 +52,8 @@ class JobManager:
         self.engine = Engine(directory)
         self.origins = {}
         self.callbacks = {}
+        self.mcp = None
+        self._mcp_settings = None
         from .catalog_ui import CatalogController
         self.catalog = CatalogController(self, bpy.utils.extension_path_user(__package__, path="catalog", create=True))
         self.catalog.sync()
@@ -75,6 +77,9 @@ class JobManager:
                 bpy.app.timers.unregister(manager._timer)
             manager.origins.clear()
             manager.callbacks.clear()
+            if manager.mcp:
+                manager.mcp.close()
+                manager.mcp = None
             manager.catalog.close()
             manager.studio.close()
             manager.engine.close()
@@ -147,6 +152,11 @@ class JobManager:
         from .preferences import get_auto_import
         self.catalog.poll()
         self.studio.sync()
+        self._ensure_mcp()
+        if self.mcp:
+            for _ in range(16):
+                if not self.mcp.dispatch_one():
+                    break
         if not bpy.app.online_access:
             for key in list(self.engine.running):
                 self.cancel(key)
@@ -178,6 +188,79 @@ class JobManager:
                 if area.type in {"VIEW_3D", "SEQUENCE_EDITOR"}:
                     area.tag_redraw()
         return 0.5
+
+    def _ensure_mcp(self):
+        from .preferences import _addon_package
+        prefs = bpy.context.preferences.addons[_addon_package].preferences
+        settings = (bool(prefs.mcp_enabled), int(prefs.mcp_port), prefs.mcp_token)
+        if self.mcp and (not settings[0] or settings != self._mcp_settings):
+            self.mcp.close()
+            self.mcp = None
+            self._mcp_settings = None
+        if not settings[0] or self.mcp:
+            return
+        try:
+            from .core.mcp import LocalMCPServer
+            self.mcp = LocalMCPServer(self, settings[1], settings[2])
+            self._mcp_settings = settings
+            prefs.mcp_status = f"Running at {self.mcp.address}"
+        except Exception as error:
+            prefs.mcp_status = f"MCP server stopped: {error}"
+
+    def _mcp_scene(self):
+        scene = bpy.context.scene
+        objects = []
+        all_objects = list(scene.objects)
+        for obj in all_objects[:500]:
+            objects.append({"name": obj.name, "type": obj.type,
+                            "location": [round(float(x), 6) for x in obj.location],
+                            "rotation_euler": [round(float(x), 6) for x in obj.rotation_euler],
+                            "scale": [round(float(x), 6) for x in obj.scale]})
+        camera = scene.camera.name if scene.camera else None
+        return {"scene": scene.name, "active_object": bpy.context.object.name if bpy.context.object else None,
+                "camera": camera, "frame": scene.frame_current, "frame_start": scene.frame_start,
+                "frame_end": scene.frame_end, "objects": objects,
+                "truncated": len(all_objects) > len(objects)}
+
+    def _mcp_jobs(self):
+        return [{"job_id": job.job_id, "label": job.label, "status": job.status,
+                 "kind": job.record.get("kind"), "request_id": job.record.get("request_id"),
+                 "files": list(job.record.get("downloaded_files", {}).values()),
+                 "error": job.error}
+                for job in sorted((self.wrap(r) for r in self.engine.records.values()),
+                                  key=lambda item: item.record.get("created", 0), reverse=True)[:50]]
+
+    def _mcp_models(self, lane):
+        from .core.media import model_lane
+        from .catalog_ui import STATE_NAMES
+        if lane not in STATE_NAMES:
+            raise ValueError("Unsupported workflow lane")
+        models = [model for model in self.catalog.data["models"] if model_lane(model) == lane]
+        return {"lane": lane, "models": [{"name": model["name"], "category": model.get("category", ""),
+                                             "description": model.get("description", "")}
+                                            for model in models]}
+
+    def _mcp_quote(self):
+        from .catalog_ui import state_for
+        scene = bpy.context.scene
+        self.catalog.estimate(scene)
+        return {"status": "estimating", "model": state_for(scene).model_id}
+
+    def _mcp_get_quote(self):
+        from .catalog_ui import state_for
+        scene = bpy.context.scene
+        quote = self.catalog.current_quote(scene)
+        if not quote:
+            return {"status": "pending_or_expired", "message": state_for(scene).message}
+        return {"status": "ready", "quote_id": quote["token"], "model": quote["model"],
+                "cost_usd": quote["cost"], "expires_in_seconds": max(0, int(300 - (time.monotonic() - quote["issued"]))) }
+
+    def _mcp_approve(self, token):
+        scene = bpy.context.scene
+        if not isinstance(token, str) or not token:
+            raise ValueError("A current quote_id is required")
+        job = self.catalog.generate(scene, token)
+        return {"status": "submitted", "job_id": job.job_id, "model": job.label}
 
 
 class MUAPI_OT_ResumeJob(bpy.types.Operator):

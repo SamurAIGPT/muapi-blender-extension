@@ -24,6 +24,10 @@ Generate and use MuAPI 3D, image, video, and audio assets directly inside Blende
 
 Preferences also support **Browser Sign-In** through MuAPI's public OAuth PKCE flow. The extension opens a loopback callback on the local machine, exchanges the approved code for account tokens, and refreshes access tokens during later API use. API key authentication remains available. OAuth tokens are stored in Blender user preferences; sign out there to remove them from the extension.
 
+### Local MCP server
+
+Enable **Local MCP Server** in the extension preferences to expose Blender to a local MCP client. The server binds only to `127.0.0.1`; reveal and copy the bearer token, then configure the client to send it as `Authorization: Bearer <token>` to the shown `/mcp` URL. Rotate the token to invalidate existing clients. The tools can inspect the active scene, jobs, and cached live catalog. Generation uses the loaded Studio model and inputs: request a quote, read the quote and expiry, then call `approve_generation` with that `quote_id` and the exact `APPROVE` value. No generation is submitted by the quote step.
+
 ### Dynamic models, parameters and prices
 
 The catalog uses your configured MuAPI server's `/api/v1/models?group_of=3d` and model-detail

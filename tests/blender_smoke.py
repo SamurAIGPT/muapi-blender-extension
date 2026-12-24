@@ -69,6 +69,16 @@ def run():
             prefs.server_url = service.url
             manager = addon.JobManager.get()
             manager.engine.poll_interval = 0.01
+            prefs.mcp_port = 24000 + os.getpid() % 20000
+            prefs.mcp_enabled = True
+            manager._ensure_mcp()
+            assert manager.mcp and manager.mcp.address.startswith("http://127.0.0.1:"), "MCP did not bind to loopback"
+            mcp_result = manager.mcp._dispatch("tools/call", {"name": "inspect_scene"})
+            assert json.loads(mcp_result["content"][0]["text"])["scene"] == bpy.context.scene.name
+            prefs.mcp_enabled = False
+            manager._ensure_mcp()
+            assert manager.mcp is None, "MCP server did not stop when disabled"
+            print("PASS local MCP loopback lifecycle and live Blender scene tool")
             origin = bpy.context.scene
             origin.cursor.location = (10, 0, 0)
             image = bpy.data.images.new("test-reference", width=8, height=8)

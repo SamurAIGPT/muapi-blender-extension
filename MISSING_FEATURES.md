@@ -32,7 +32,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 - **Legacy Generation Cleanup**: Unused hard-coded image/video/audio/utility operators and their controller exports are removed. These workflows continue through the live catalog and Studio; the legacy 3D fallback remains available for older scene files.
 
 ## 5. Automation & Local MCP Server
-- **Local Blender MCP Server**: No local HTTP/stdio MCP server (`scenario/mcp` equivalent) for external AI agents to inspect the open Blender scene and run quoted/approved generations through the shared `Engine`.
+- **Local Blender MCP Server**: Implemented as a token-protected loopback HTTP MCP endpoint. It exposes scene, jobs, and cached catalog inspection plus quote-then-explicit-approval generation through the shared Studio catalog and durable `Engine`. Interoperability with external MCP clients has not yet been checked.
 - **Headless CLI Entry Point**: No `--command` headless agent runner.
 
 ## 6. Distribution, CI & Compatibility Tooling
