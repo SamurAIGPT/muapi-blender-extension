@@ -26,7 +26,7 @@ The extension now also exports selected mesh objects to a local GLB for a model'
 ## 3. Scene Application & Asset Management Gaps
 
 ## 4. UI & UX Features
-- **Floating Viewport Composer**: Compact floating overlay/popover in the 3D Viewport for quick generation without keeping the N-panel open.
+- **Floating Viewport Composer**: Implemented as the MuAPI Studio popup, with Library and dynamic Catalog pages available from the 3D Viewport and VSE.
 - **Prompt Helpers**: Local in-form prompt expansion and randomized style/lighting/composition details are implemented. Translation and model-backed prompt editing remain unsupported; the live catalog has no dedicated prompt-helper contract.
 - **Browser Sign-In**: Public OAuth authorization-code flow with PKCE, a state-checked loopback callback, token refresh, stable account-scoped history, and local sign-out is implemented. A live account sign-in still needs a production smoke check.
 - **Legacy Generation Cleanup**: Unused hard-coded image/video/audio/utility operators and their controller exports are removed. These workflows continue through the live catalog and Studio; the legacy 3D fallback remains available for older scene files.
