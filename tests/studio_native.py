@@ -229,13 +229,15 @@ def studio_checks(addon, service):
     print("PASS ordered VSE film assembly and MP4 export from saved MuAPI shots")
     recipe_path = folder / "film_recipe.json"
     recipe_path.write_text(json.dumps({"title": "Recipe Review", "shots": [
-        {"job_id": second_video_id}, {"job_id": video["job_id"]}]}), encoding="utf-8")
+        {"job_id": second_video_id, "trim_start": 2, "trim_end": 2},
+        {"job_id": video["job_id"]}]}), encoding="utf-8")
     assert bpy.ops.muapi.assemble_film(recipe_file=str(recipe_path), create_review_scene=True) == {"FINISHED"}
     review_scene = bpy.context.window.scene
     assert review_scene != scene and review_scene.name.startswith("Recipe Review")
     review_strips = review_scene.sequence_editor.strips if hasattr(review_scene.sequence_editor, "strips") else review_scene.sequence_editor.sequences
     review_movies = sorted((strip for strip in review_strips if strip.type == "MOVIE"), key=lambda strip: strip.frame_start)
     assert len(review_movies) == 2 and review_movies[0].filepath.endswith("movie-second.mp4")
+    assert review_movies[0].frame_offset_start == 2 and review_movies[0].frame_offset_end == 2
     assert review_movies[1].filepath.endswith("result_00.mp4")
     assert review_movies[0].frame_final_end == review_movies[1].frame_start
     assert bpy.ops.muapi.export_film() == {"FINISHED"}

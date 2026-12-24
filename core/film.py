@@ -30,6 +30,12 @@ def resolve_recipe(recipe, records, scope):
         path = Path(files[index])
         if not path.is_file() or file_kind(path) != "video":
             raise ValueError(f"Shot {position} output is not an available video file")
-        result.append(str(path))
+        trims = {}
+        for name in ("trim_start", "trim_end"):
+            value = shot.get(name, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100000:
+                raise ValueError(f"Shot {position} has an invalid {name}; use a frame count from 0 to 100000")
+            trims[name] = value
+        result.append({"path": str(path), **trims})
     title = str(recipe.get("title") or "MuAPI Film Review")[:80]
     return title, result

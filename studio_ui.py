@@ -329,7 +329,8 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                 from .core.film import resolve_recipe
                 recipe = json.loads(Path(bpy.path.abspath(self.recipe_file)).read_text(encoding="utf-8"))
                 review_title, videos = resolve_recipe(recipe, owner.engine.records, owner.studio.scope)
-                videos = [(index, filename) for index, filename in enumerate(videos)]
+                videos = [(index, shot["path"], shot["trim_start"], shot["trim_end"])
+                          for index, shot in enumerate(videos)]
             except Exception as error:
                 self.report({"ERROR"}, f"Invalid film recipe: {error}")
                 return {"CANCELLED"}
@@ -341,7 +342,7 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                     continue
                 for filename in record.get("downloaded_files", {}).values():
                     if file_kind(filename) == "video" and Path(filename).is_file():
-                        videos.append((record.get("created", 0), filename))
+                        videos.append((record.get("created", 0), filename, 0, 0))
             videos.sort(key=lambda item: (item[0], item[1]))
         if not videos:
             self.report({"ERROR"}, "No completed video results match this folder")
@@ -374,16 +375,22 @@ class MUAPI_OT_AssembleFilm(bpy.types.Operator):
                     return channel
             raise ValueError("No free Video Sequencer channel")
         try:
-            for number, (_, filename) in enumerate(videos, 1):
+            for number, (_, filename, trim_start, trim_end) in enumerate(videos, 1):
                 name = f"MuAPI Film Shot {number:02d}"
                 movie = strips.new_movie(name=name, filepath=filename, channel=free_channel(), frame_start=frame)
                 created.append(movie)
+                movie.frame_offset_start = trim_start
+                movie.frame_offset_end = trim_end
+                if movie.frame_final_duration <= 0:
+                    raise ValueError(f"Shot {number} trims remove the entire video")
                 if not _fit_movie_strip_to_target(scene, movie, None, None):
                     _schedule_fit_retry(scene, movie, None, None)
                 try:
                     sound = strips.new_sound(name=name + " audio", filepath=filename,
                                              channel=free_channel(), frame_start=frame)
                     created.append(sound)
+                    sound.frame_offset_start = trim_start
+                    sound.frame_offset_end = trim_end
                     if sound.frame_duration <= 1:
                         strips.remove(sound)
                         created.remove(sound)

@@ -51,9 +51,12 @@ class StudioTests(unittest.TestCase):
                       "kind": "video", "downloaded_files": {"out": str(second)}},
             }
             title, shots = resolve_recipe({"title": "Product Reel", "shots": [
-                {"job_id": "b"}, {"request_id": "ra"}]}, records, "account")
+                {"job_id": "b", "trim_start": 12, "trim_end": 8}, {"request_id": "ra"}]}, records, "account")
             self.assertEqual(title, "Product Reel")
-            self.assertEqual(shots, [str(second), str(first)])
+            self.assertEqual(shots, [{"path": str(second), "trim_start": 12, "trim_end": 8},
+                                     {"path": str(first), "trim_start": 0, "trim_end": 0}])
+            with self.assertRaisesRegex(ValueError, "invalid trim_start"):
+                resolve_recipe({"shots": [{"job_id": "a", "trim_start": -1}]}, records, "account")
             with self.assertRaisesRegex(ValueError, "active account"):
                 resolve_recipe({"shots": [{"job_id": "a"}]}, records, "different")
 
