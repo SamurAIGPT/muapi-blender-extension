@@ -14,6 +14,30 @@ from .core.media import file_kind, kind_from_category, make_preview, result_file
 from .core.runtime import scope_for
 
 
+class MUAPI_WorkflowParameter(bpy.types.PropertyGroup):
+    name: bpy.props.StringProperty()
+    title: bpy.props.StringProperty()
+    kind: bpy.props.StringProperty()
+    schema_json: bpy.props.StringProperty()
+    choices_json: bpy.props.StringProperty()
+    choice_index: bpy.props.IntProperty(min=0, max=1000)
+    required: bpy.props.BoolProperty()
+    enabled: bpy.props.BoolProperty(name="Include")
+    text: bpy.props.StringProperty()
+    integer: bpy.props.IntProperty()
+    number: bpy.props.FloatProperty(precision=6)
+    boolean: bpy.props.BoolProperty()
+
+
+class MUAPI_WorkflowStep(bpy.types.PropertyGroup):
+    step_id: bpy.props.StringProperty(name="Step ID")
+    lane: bpy.props.EnumProperty(items=[(key, key, "MuAPI workflow lane") for key in
+        ("MODEL_3D", "IMAGE", "VIDEO", "AUDIO", "UTILITY")], default="MODEL_3D")
+    model: bpy.props.StringProperty(name="Model")
+    schema_loaded_model: bpy.props.StringProperty()
+    parameters: bpy.props.CollectionProperty(type=MUAPI_WorkflowParameter)
+
+
 class MUAPI_LibraryState(bpy.types.PropertyGroup):
     page: bpy.props.EnumProperty(items=[("CREATE", "Create", ""), ("LIBRARY", "Library", "")], default="CREATE")
     source: bpy.props.EnumProperty(items=[("LOCAL", "Saved Results", ""), ("CLOUD", "MuAPI History", "")], default="LOCAL")
@@ -26,6 +50,108 @@ class MUAPI_LibraryState(bpy.types.PropertyGroup):
     film_recipe: bpy.props.StringProperty(name="Film Recipe JSON", subtype="FILE_PATH")
     film_review_scene: bpy.props.BoolProperty(name="Create Review Scene", default=False)
     film_shot_scenes: bpy.props.BoolProperty(name="Create Editable Shot Scenes", default=False)
+    workflow_name: bpy.props.StringProperty(name="Recipe Name", default="MuAPI Workflow")
+    workflow_budget: bpy.props.FloatProperty(name="USD Ceiling", default=1.0, min=0.0001, precision=4)
+    workflow_file: bpy.props.StringProperty(name="Workflow JSON", subtype="FILE_PATH")
+    workflow_steps: bpy.props.CollectionProperty(type=MUAPI_WorkflowStep)
+    workflow_active_step: bpy.props.IntProperty(default=0)
+
+
+def _workflow_model(manager, name):
+    cached = manager.catalog.data.get("details", {}).get(name)
+    return cached or next((model for model in manager.catalog.data.get("models", []) if model.get("name") == name), None)
+
+
+def _populate_workflow_parameters(step, model):
+    from .core.catalog import fields_for
+    step.parameters.clear()
+    for descriptor in fields_for(model):
+        parameter = step.parameters.add()
+        schema = descriptor["schema"]
+        parameter.name = descriptor["name"]
+        parameter.title = descriptor["title"]
+        parameter.kind = descriptor["kind"]
+        parameter.schema_json = json.dumps(schema)
+        parameter.required = descriptor["required"]
+        parameter.enabled = parameter.required or "default" in schema
+        if "enum" in schema:
+            values = schema["enum"]
+            parameter.choices_json = json.dumps(values)
+            default = schema.get("default", values[0])
+            parameter.choice_index = values.index(default) if default in values else 0
+        elif parameter.kind == "integer":
+            parameter.integer = int(schema.get("default", schema.get("minimum", schema.get("minValue", 0))))
+        elif parameter.kind == "number":
+            parameter.number = float(schema.get("default", schema.get("minimum", schema.get("minValue", 0))))
+        elif parameter.kind == "boolean":
+            parameter.boolean = bool(schema.get("default", False))
+        elif parameter.kind in {"array", "images", "files"}:
+            parameter.text = json.dumps(schema.get("default", []))
+        else:
+            parameter.text = str(schema.get("default", ""))
+    step.schema_loaded_model = model["name"]
+
+
+def _workflow_step_payload(step):
+    payload = {}
+    for parameter in step.parameters:
+        if not parameter.required and not parameter.enabled:
+            continue
+        if parameter.choices_json:
+            choices = json.loads(parameter.choices_json)
+            index = parameter.choice_index
+            if not 0 <= index < len(choices):
+                raise ValueError(f"Select a valid choice for {parameter.title}")
+            value = choices[index]
+        elif parameter.kind == "integer":
+            value = parameter.integer
+        elif parameter.kind == "number":
+            value = parameter.number
+        elif parameter.kind == "boolean":
+            value = parameter.boolean
+        elif parameter.kind in {"array", "images", "files"}:
+            try:
+                value = json.loads(parameter.text or "[]")
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{parameter.title} needs valid JSON: {error.msg}") from None
+        else:
+            value = parameter.text
+            if isinstance(value, str) and value.lstrip().startswith("{"):
+                try:
+                    reference = json.loads(value)
+                except json.JSONDecodeError:
+                    reference = None
+                if isinstance(reference, dict) and "from_step" in reference:
+                    value = reference
+        payload[parameter.name] = value
+    return payload
+
+
+def _replace_recipe_references(value):
+    if isinstance(value, list):
+        return [_replace_recipe_references(item) for item in value]
+    if isinstance(value, dict):
+        if "from_step" in value:
+            return "muapi-recipe-output-reference"
+        return {key: _replace_recipe_references(item) for key, item in value.items()}
+    return value
+
+
+def workflow_recipe_from_state(state, manager):
+    from .core.catalog import validate_payload
+    from .core.recipes import validate_recipe
+    steps = []
+    for step in state.workflow_steps:
+        model = _workflow_model(manager, step.model)
+        if not model:
+            raise ValueError(f"Step {step.step_id} model is not available in the cached MuAPI catalog")
+        if step.schema_loaded_model != step.model:
+            raise ValueError(f"Load the schema for step {step.step_id} after changing its model")
+        payload = _workflow_step_payload(step)
+        validate_payload(model, _replace_recipe_references(payload))
+        steps.append({"id": step.step_id, "model": step.model, "parameters": payload})
+    return validate_recipe({"version": 1, "name": state.workflow_name,
+                            "max_cost_usd": state.workflow_budget, "steps": steps})
     blockout_recipe: bpy.props.StringProperty(name="Blockout JSON", subtype="FILE_PATH")
     blockout_rebuild: bpy.props.BoolProperty(name="Replace Existing Blockout", default=False)
 
@@ -1012,17 +1138,211 @@ class MUAPI_OT_RunWorkflowRecipe(bpy.types.Operator):
             return {"CANCELLED"}
 
 
+class MUAPI_OT_AddWorkflowStep(bpy.types.Operator):
+    bl_idname = "muapi.add_workflow_step"
+    bl_label = "Add Current Catalog Model"
+    bl_description = "Add the model and parameters currently loaded in Studio Catalog"
+
+    def execute(self, context):
+        from .catalog_ui import state_for
+        from .job_queue import JobManager
+        manager = JobManager.get()
+        lane = context.scene.muapi_props.active_tab
+        form = state_for(context.scene, lane)
+        model = _workflow_model(manager, form.loaded_model)
+        if form.loaded_model and form.schema_json:
+            try:
+                model = json.loads(form.schema_json)
+            except json.JSONDecodeError:
+                pass
+        if not model or form.schema_scope != manager.catalog.scope:
+            self.report({"ERROR"}, "Load a model from the current catalog first")
+            return {"CANCELLED"}
+        state = context.scene.muapi_library
+        if len(state.workflow_steps) >= 20:
+            self.report({"ERROR"}, "Workflow recipes support at most 20 steps")
+            return {"CANCELLED"}
+        step = state.workflow_steps.add()
+        used = {state.workflow_steps[index].step_id for index in range(len(state.workflow_steps) - 1)}
+        number = 1
+        while f"step{number}" in used:
+            number += 1
+        step.step_id = f"step{number}"
+        step.lane = lane
+        step.model = model["name"]
+        _populate_workflow_parameters(step, model)
+        state.workflow_active_step = len(state.workflow_steps) - 1
+        self.report({"INFO"}, f"Added {model['name']} as {step.step_id}")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_LoadWorkflowStepSchema(bpy.types.Operator):
+    bl_idname = "muapi.load_workflow_step_schema"
+    bl_label = "Load Model Schema"
+    index: bpy.props.IntProperty(min=0)
+
+    def execute(self, context):
+        from .job_queue import JobManager
+        state = context.scene.muapi_library
+        if self.index >= len(state.workflow_steps):
+            return {"CANCELLED"}
+        step = state.workflow_steps[self.index]
+        model = _workflow_model(JobManager.get(), step.model)
+        if not model:
+            self.report({"ERROR"}, "Refresh the catalog and choose an available model")
+            return {"CANCELLED"}
+        try:
+            _populate_workflow_parameters(step, model)
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not load model parameters: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Loaded {len(step.parameters)} schema parameter(s) for {step.model}")
+        return {"FINISHED"}
+
+
+class MUAPI_OT_SelectWorkflowStep(bpy.types.Operator):
+    bl_idname = "muapi.select_workflow_step"
+    bl_label = "Edit Workflow Step"
+    index: bpy.props.IntProperty(min=0)
+
+    def execute(self, context):
+        context.scene.muapi_library.workflow_active_step = self.index
+        return {"FINISHED"}
+
+
+class MUAPI_OT_MoveWorkflowStep(bpy.types.Operator):
+    bl_idname = "muapi.move_workflow_step"
+    bl_label = "Move Workflow Step"
+    index: bpy.props.IntProperty(min=0)
+    direction: bpy.props.IntProperty(default=1, min=-1, max=1)
+
+    def execute(self, context):
+        state = context.scene.muapi_library
+        target = self.index + self.direction
+        if not 0 <= self.index < len(state.workflow_steps) or not 0 <= target < len(state.workflow_steps):
+            return {"CANCELLED"}
+        state.workflow_steps.move(self.index, target)
+        state.workflow_active_step = target
+        return {"FINISHED"}
+
+
+class MUAPI_OT_RemoveWorkflowStep(bpy.types.Operator):
+    bl_idname = "muapi.remove_workflow_step"
+    bl_label = "Remove Workflow Step"
+    index: bpy.props.IntProperty(min=0)
+
+    def execute(self, context):
+        state = context.scene.muapi_library
+        if not 0 <= self.index < len(state.workflow_steps):
+            return {"CANCELLED"}
+        state.workflow_steps.remove(self.index)
+        state.workflow_active_step = min(state.workflow_active_step, max(0, len(state.workflow_steps) - 1))
+        return {"FINISHED"}
+
+
+class MUAPI_OT_SaveWorkflowRecipe(bpy.types.Operator):
+    bl_idname = "muapi.save_workflow_recipe"
+    bl_label = "Save Workflow Recipe"
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        state = context.scene.muapi_library
+        if state.workflow_file:
+            self.filepath = bpy.path.abspath(state.workflow_file)
+        else:
+            self.filepath = bpy.path.abspath(f"//{state.workflow_name.strip() or 'muapi-workflow'}.json")
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        from .job_queue import JobManager
+        try:
+            recipe = workflow_recipe_from_state(context.scene.muapi_library, JobManager.get())
+            destination = Path(bpy.path.abspath(self.filepath)).expanduser().resolve()
+            if destination.suffix.lower() != ".json":
+                destination = destination.with_suffix(".json")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(recipe, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not save workflow recipe: {error}")
+            return {"CANCELLED"}
+        context.scene.muapi_library.workflow_file = str(destination)
+        self.report({"INFO"}, f"Saved {len(recipe['steps'])}-step workflow to {destination.name}")
+        return {"FINISHED"}
+
+
 def draw_workflow_runner(layout):
     from .job_queue import JobManager
+    from .catalog_ui import state_for
     manager = JobManager._instance
+    state = bpy.context.scene.muapi_library
     box = layout.box()
+    box.label(text="JSON Workflow Editor", icon="NODETREE")
+    box.prop(state, "workflow_name")
+    box.prop(state, "workflow_budget")
     row = box.row(align=True)
-    row.label(text="JSON Workflows", icon="NODETREE")
-    row.operator("muapi.run_workflow_recipe", text="Choose & Run", icon="FILEBROWSER")
+    row.operator("muapi.add_workflow_step", text="Add Current Catalog Model", icon="ADD")
+    row.operator("muapi.save_workflow_recipe", text="Save Recipe", icon="FILE_TICK")
+    box.prop(state, "workflow_file")
+    if not state.workflow_steps:
+        box.label(text="Load a model in Catalog, then add it as the first step.", icon="INFO")
+    for index, step in enumerate(state.workflow_steps):
+        row = box.row(align=True)
+        select = row.operator("muapi.select_workflow_step", text=f"{step.step_id}: {step.model or 'Choose model'}",
+                              icon="CHECKMARK" if index == state.workflow_active_step else "DOT")
+        select.index = index
+        up = row.operator("muapi.move_workflow_step", text="", icon="TRIA_UP")
+        up.index, up.direction = index, -1
+        down = row.operator("muapi.move_workflow_step", text="", icon="TRIA_DOWN")
+        down.index, down.direction = index, 1
+        remove = row.operator("muapi.remove_workflow_step", text="", icon="X")
+        remove.index = index
+    if state.workflow_steps and 0 <= state.workflow_active_step < len(state.workflow_steps):
+        step = state.workflow_steps[state.workflow_active_step]
+        step_box = box.box()
+        step_box.prop(step, "step_id")
+        step_box.prop(step, "lane", expand=True)
+        catalog_state = state_for(bpy.context.scene, step.lane)
+        step_box.prop_search(step, "model", catalog_state, "models", text="Model")
+        if step.schema_loaded_model != step.model:
+            load = step_box.operator("muapi.load_workflow_step_schema", text="Load Selected Model Schema", icon="FILE_REFRESH")
+            load.index = state.workflow_active_step
+        for parameter in step.parameters:
+            row = step_box.row(align=True)
+            if not parameter.required:
+                row.prop(parameter, "enabled", text="")
+            row = step_box.row()
+            row.enabled = parameter.required or parameter.enabled
+            if parameter.choices_json:
+                choices = json.loads(parameter.choices_json)
+                row.prop(parameter, "choice_index", text=parameter.title)
+                row.label(text=str(choices[parameter.choice_index]) if 0 <= parameter.choice_index < len(choices) else "Invalid choice")
+            elif parameter.kind == "integer":
+                row.prop(parameter, "integer", text=parameter.title)
+            elif parameter.kind == "number":
+                row.prop(parameter, "number", text=parameter.title)
+            elif parameter.kind == "boolean":
+                row.prop(parameter, "boolean", text=parameter.title)
+            else:
+                label = parameter.title
+                if parameter.kind in {"array", "images", "files"}:
+                    label += " (JSON)"
+                elif parameter.kind in {"file", "image", "string"}:
+                    label += " (value or output reference JSON)"
+                row.prop(parameter, "text", text=label)
+        step_box.label(text='Use {"from_step":"step1","file_key":"outputs.0"} for an earlier file output.', icon="INFO")
+    row = box.row(align=True)
+    row.enabled = bool(state.workflow_file and Path(bpy.path.abspath(state.workflow_file)).is_file())
+    row.operator_context = "EXEC_DEFAULT"
+    run = row.operator("muapi.run_workflow_recipe", text="Estimate & Run Saved Recipe", icon="PLAY")
+    run.filepath = bpy.path.abspath(state.workflow_file) if state.workflow_file else ""
+    choose = box.operator("muapi.run_workflow_recipe", text="Choose & Run JSON", icon="FILEBROWSER")
+    choose.filepath = ""
     if manager and manager.workflow_status:
         box.label(text=manager.workflow_status)
     if manager and manager.workflow_result:
-        box.label(text=f"Estimated total: ${manager.workflow_result['estimated_total_usd']} USD")
+        box.label(text="Estimated total: $" + str(manager.workflow_result["estimated_total_usd"]) + " USD")
         for step in manager.workflow_result["steps"]:
             box.label(text=f"{step['id']}: {len(step['files'])} downloaded file(s)", icon="CHECKMARK")
 
@@ -1044,7 +1364,10 @@ class MUAPI_PT_VSELibrary(MUAPI_PT_Library):
     bl_space_type = "SEQUENCE_EDITOR"
 
 
-CLASSES = (MUAPI_LibraryState, MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
+CLASSES = (MUAPI_WorkflowParameter, MUAPI_WorkflowStep, MUAPI_LibraryState,
+           MUAPI_OT_History, MUAPI_OT_RecoverHistory, MUAPI_OT_MediaPreview,
            MUAPI_OT_OpenMedia, MUAPI_OT_UseAsInput, MUAPI_OT_OrganizeJob, MUAPI_OT_AssembleFilm,
            MUAPI_OT_ExportFilm, MUAPI_OT_BuildBlockout, MUAPI_OT_ImportMedia, MUAPI_OT_RunWorkflowRecipe, MUAPI_OT_Studio,
+           MUAPI_OT_AddWorkflowStep, MUAPI_OT_LoadWorkflowStepSchema, MUAPI_OT_SelectWorkflowStep,
+           MUAPI_OT_MoveWorkflowStep, MUAPI_OT_RemoveWorkflowStep, MUAPI_OT_SaveWorkflowRecipe,
            MUAPI_PT_Library, MUAPI_PT_VSELibrary)

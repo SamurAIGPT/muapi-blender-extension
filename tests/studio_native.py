@@ -210,6 +210,51 @@ def studio_checks(addon, service):
     strips = scene.sequence_editor.strips if hasattr(scene.sequence_editor, "strips") else scene.sequence_editor.sequences
     assert any(s.type == "MOVIE" and s.frame_start == 23 for s in strips)
     assert not scene.render.use_sequencer
+
+    # The in-Blender recipe editor builds schema parameters, preserves an
+    # earlier-step output reference, and saves the runner's existing format.
+    from importlib import import_module
+    studio_ui = import_module(addon.__package__ + ".studio_ui")
+    recipe_state = scene.muapi_library
+    recipe_state.workflow_steps.clear()
+    recipe_state.workflow_name, recipe_state.workflow_budget = "Native Studio Workflow", 2.5
+    scene.muapi_props.active_tab = "IMAGE"
+    image_state = ui.state_for(scene, "IMAGE")
+    assert bpy.ops.muapi.catalog_refresh() == {"FINISHED"}
+    flush()
+    image_state.model_id = "studio-image"
+    assert bpy.ops.muapi.catalog_load() == {"FINISHED"}
+    flush()
+    assert bpy.ops.muapi.add_workflow_step() == {"FINISHED"}
+    first_step = recipe_state.workflow_steps[0]
+    assert first_step.model == "studio-image" and first_step.parameters.get("prompt")
+    first_step.parameters["prompt"].text = "Native recipe concept"
+    scene.muapi_props.active_tab = "AUDIO"
+    audio_state = ui.state_for(scene, "AUDIO")
+    assert bpy.ops.muapi.catalog_refresh() == {"FINISHED"}
+    flush()
+    audio_state.model_id = "studio-audio"
+    assert bpy.ops.muapi.catalog_load() == {"FINISHED"}
+    flush()
+    assert bpy.ops.muapi.add_workflow_step() == {"FINISHED"}
+    second_step = recipe_state.workflow_steps[1]
+    second_step.parameters["prompt"].text = "Create synced sound"
+    second_step.parameters["video_url"].text = json.dumps({"from_step": "step1", "file_key": "outputs.0"})
+    assert bpy.ops.muapi.move_workflow_step(index=1, direction=-1) == {"FINISHED"}
+    try:
+        studio_ui.workflow_recipe_from_state(recipe_state, owner)
+        raise AssertionError("Reordered output references must fail validation")
+    except ValueError as error:
+        assert "earlier step" in str(error)
+    assert bpy.ops.muapi.move_workflow_step(index=0, direction=1) == {"FINISHED"}
+    workflow_path = folder / "native-workflow.json"
+    assert bpy.ops.muapi.save_workflow_recipe("EXEC_DEFAULT", filepath=str(workflow_path)) == {"FINISHED"}
+    saved_workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
+    assert saved_workflow["steps"][1]["parameters"]["video_url"] == {
+        "from_step": "step1", "file_key": "outputs.0"}
+    assert len(first_step.parameters) == 2 and recipe_state.workflow_file == str(workflow_path)
+    print("PASS in-Blender workflow editor, live schemas, output references, ordering and JSON save")
+
     second_video_id = uuid.uuid4().hex
     second_video = copy.deepcopy(owner.engine.records[video["job_id"]])
     second_movie = folder / "movie-second.mp4"
